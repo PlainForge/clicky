@@ -1,7 +1,7 @@
-export default function Loading() {
+export default function Loading({ inline = false }: { inline?: boolean }) {
     return (
-        <div className="loading-container">
-            <div className="loading-spinner">Loading...</div>
+        <div className={inline ? "loading-inline" : "loading-container"}>
+            <div className="loading-dot" />
         </div>
     );
 }

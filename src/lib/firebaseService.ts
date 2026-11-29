@@ -1,9 +1,87 @@
-import { GoogleAuthProvider, onAuthStateChanged, signInWithPopup, signOut, type User } from "firebase/auth";
-import { auth } from "./firebase";
+import {
+    GoogleAuthProvider,
+    createUserWithEmailAndPassword,
+    onAuthStateChanged,
+    sendPasswordResetEmail,
+    signInWithEmailAndPassword,
+    signInWithPopup,
+    signOut,
+    updateProfile,
+    type User,
+} from "firebase/auth";
+import {
+    arrayUnion,
+    collection,
+    doc,
+    getCountFromServer,
+    getDoc,
+    getDocs,
+    increment,
+    limit,
+    onSnapshot,
+    orderBy,
+    query,
+    runTransaction,
+    serverTimestamp,
+    setDoc,
+    updateDoc,
+    where,
+    writeBatch,
+    type DocumentData,
+} from "firebase/firestore";
+import { getDownloadURL, ref, uploadBytes } from "firebase/storage";
+import { auth, db, storage } from "./firebase";
+import {
+    normalizeUser,
+    type Challenge,
+    type LeaderboardEntry,
+    type RewardsDoc,
+    type RewardTier,
+    type UserDoc,
+} from "./types";
+import { currentPeriodKeys } from "./periods";
+import { SHOP_BORDERS } from "./borders";
+import { DEFAULT_ITEM, findItem, type DotDesign, type Slot } from "./cosmetics";
+import { POWERUPS, POWERUP_SECONDS, powerupMsLeft, type PowerupId } from "./shop";
+
+export const MAX_NAME = 30;
+/** Reaching this many points triggers a prestige: points drop by this amount and prestige goes up by 1. */
+export const PRESTIGE_AT = 1_000_000_000;
+/** Cost to switch to a new profile icon. Must match iconUpdate() in firestore.rules. */
+export const ICON_PRICE = 10;
+export const MAX_ABOUT = 200;
+
+/* ------------------------------------------------------------------ */
+/* Auth                                                                */
+/* ------------------------------------------------------------------ */
+
+const ensuring = new Map<string, Promise<void>>();
 
 export const authService = {
-    async signInWithGoogle(googleProvider : GoogleAuthProvider) {
-        await signInWithPopup(auth, googleProvider);
+    async signInWithGoogle() {
+        const result = await signInWithPopup(auth, new GoogleAuthProvider());
+        await userService.ensureUserDoc(result.user);
+        return result.user;
+    },
+
+    async signInWithEmail(email: string, password: string) {
+        const result = await signInWithEmailAndPassword(auth, email, password);
+        await userService.ensureUserDoc(result.user);
+        return result.user;
+    },
+
+    async signUpWithEmail(email: string, password: string, displayName: string) {
+        const result = await createUserWithEmailAndPassword(auth, email, password);
+        const name = displayName.trim().slice(0, MAX_NAME) || "Player";
+        await updateProfile(result.user, { displayName: name });
+        await userService.ensureUserDoc(result.user);
+        // The doc may have been created by the auth listener before the name was set.
+        await userService.updateProfileFields(result.user.uid, { displayName: name });
+        return result.user;
+    },
+
+    async resetPassword(email: string) {
+        await sendPasswordResetEmail(auth, email);
     },
 
     async logout() {
@@ -12,5 +90,670 @@ export const authService = {
 
     onAuthStateChanged(callback: (user: User | null) => void) {
         return onAuthStateChanged(auth, callback);
-    }
+    },
 };
+
+/* ------------------------------------------------------------------ */
+/* Users                                                               */
+/* ------------------------------------------------------------------ */
+
+export interface ProfileFields {
+    displayName?: string;
+    avatarUrl?: string;
+    avatarIcon?: string;
+    border?: string;
+    about?: string;
+}
+
+export const userService = {
+    /** Creates the user doc on first login, and back-fills profile fields on old docs. */
+    ensureUserDoc(user: User): Promise<void> {
+        const existing = ensuring.get(user.uid);
+        if (existing) return existing;
+        const p = (async () => {
+            const refDoc = doc(db, "users", user.uid);
+            const snap = await getDoc(refDoc);
+            if (!snap.exists()) {
+                const name = (user.displayName || user.email?.split("@")[0] || "Player").slice(0, MAX_NAME);
+                await setDoc(refDoc, {
+                    displayName: name,
+                    displayNameLower: name.toLowerCase(),
+                    avatarUrl: user.photoURL || "",
+                    border: "none",
+                    about: "",
+                    points: 0,
+                    score: 0,
+                    hitClicks: 0,
+                    totalClicks: 0,
+                    challengeWins: 0,
+                    challengeLosses: 0,
+                    winnings: [],
+                    createdAt: serverTimestamp(),
+                });
+                return;
+            }
+            const d = snap.data();
+            if (typeof d.displayNameLower !== "string" || typeof d.border !== "string" || typeof d.about !== "string") {
+                const name = (typeof d.displayName === "string" && d.displayName) ? d.displayName.slice(0, MAX_NAME) : "Player";
+                await updateDoc(refDoc, {
+                    displayName: name,
+                    displayNameLower: name.toLowerCase(),
+                    border: typeof d.border === "string" ? d.border : "none",
+                    about: typeof d.about === "string" ? d.about : "",
+                    avatarUrl: typeof d.avatarUrl === "string" ? d.avatarUrl : (user.photoURL || ""),
+                });
+            }
+        })();
+        ensuring.set(user.uid, p);
+        p.catch(() => ensuring.delete(user.uid));
+        return p;
+    },
+
+    subscribe(uid: string, cb: (u: UserDoc | null) => void) {
+        return onSnapshot(doc(db, "users", uid), snap => {
+            // "estimate" fills in server timestamps (e.g. power-up start) right away
+            cb(snap.exists() ? normalizeUser(uid, snap.data({ serverTimestamps: "estimate" })) : null);
+        });
+    },
+
+    async get(uid: string): Promise<UserDoc | null> {
+        const snap = await getDoc(doc(db, "users", uid));
+        return snap.exists() ? normalizeUser(uid, snap.data()) : null;
+    },
+
+    async updateProfileFields(uid: string, fields: ProfileFields) {
+        const data: DocumentData = {};
+        if (fields.displayName !== undefined) {
+            const name = fields.displayName.trim().slice(0, MAX_NAME);
+            if (!name) throw new Error("Display name can't be empty.");
+            data.displayName = name;
+            data.displayNameLower = name.toLowerCase();
+        }
+        if (fields.about !== undefined) data.about = fields.about.slice(0, MAX_ABOUT);
+        if (fields.border !== undefined) data.border = fields.border;
+        if (fields.avatarUrl !== undefined) data.avatarUrl = fields.avatarUrl;
+        if (fields.avatarIcon !== undefined) data.avatarIcon = fields.avatarIcon.slice(0, 40);
+        await updateDoc(doc(db, "users", uid), data);
+    },
+
+    /** Resizes the image to a 256px square and uploads it. Returns the download URL. */
+    async uploadAvatar(uid: string, file: File): Promise<string> {
+        const blob = await resizeImage(file, { width: 256, height: 256 });
+        const r = ref(storage, `avatars/${uid}/avatar.jpg`);
+        await uploadBytes(r, blob, { contentType: "image/jpeg" });
+        // cache-bust so the new image shows immediately
+        return `${await getDownloadURL(r)}&v=${Date.now()}`;
+    },
+
+    /** Admin = a doc at admins/{uid}, or `isAdmin: true` on the user's doc. */
+    /** Points reached PRESTIGE_AT: reset them and gain a prestige level. */
+    async prestige(uid: string) {
+        await updateDoc(doc(db, "users", uid), {
+            points: increment(-PRESTIGE_AT),
+            prestige: increment(1),
+            lastPrestigeAt: serverTimestamp(),
+        });
+    },
+
+    /** Pick a profile icon. A new icon costs ICON_PRICE points; going back to your current one is free. */
+    async setAvatarIcon(user: UserDoc, value: string) {
+        const ref = doc(db, "users", user.uid);
+        if (value === user.avatarIcon) {
+            await updateDoc(ref, { avatarUrl: "" });
+            return;
+        }
+        if (user.points < ICON_PRICE) throw new Error(`Changing your icon costs ${ICON_PRICE} points.`);
+        await updateDoc(ref, { avatarIcon: value.slice(0, 40), avatarUrl: "", points: increment(-ICON_PRICE) });
+    },
+
+    async isAdmin(uid: string): Promise<boolean> {
+        try {
+            const [adminDoc, userDoc] = await Promise.all([getDoc(doc(db, "admins", uid)), getDoc(doc(db, "users", uid))]);
+            return adminDoc.exists() || userDoc.data()?.isAdmin === true;
+        } catch {
+            return false;
+        }
+    },
+
+    /** Search by display name prefix, or by exact user id. */
+    async search(text: string): Promise<UserDoc[]> {
+        const q = text.trim();
+        if (!q) return [];
+        const results = new Map<string, UserDoc>();
+        if (/^[A-Za-z0-9]{20,}$/.test(q)) {
+            const byId = await this.get(q);
+            if (byId) results.set(byId.uid, byId);
+        }
+        const lower = q.toLowerCase();
+        const snap = await getDocs(query(
+            collection(db, "users"),
+            where("displayNameLower", ">=", lower),
+            where("displayNameLower", "<=", lower + ""),
+            orderBy("displayNameLower"),
+            limit(20),
+        ));
+        snap.forEach(d => results.set(d.id, normalizeUser(d.id, d.data())));
+        return [...results.values()];
+    },
+};
+
+/**
+ * Resize an image in the browser.
+ * With width+height it crops to fill that box; with maxSide it scales down keeping the shape.
+ */
+async function resizeImage(
+    file: File,
+    opts: { width?: number; height?: number; maxSide?: number; type?: "image/jpeg" | "image/png" },
+): Promise<Blob> {
+    const bitmap = await createImageBitmap(file);
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d")!;
+    if (opts.width && opts.height) {
+        canvas.width = opts.width;
+        canvas.height = opts.height;
+        const s = Math.min(bitmap.width, bitmap.height);
+        ctx.drawImage(bitmap, (bitmap.width - s) / 2, (bitmap.height - s) / 2, s, s, 0, 0, opts.width, opts.height);
+    } else {
+        const max = opts.maxSide ?? 1600;
+        const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+        canvas.width = Math.round(bitmap.width * scale);
+        canvas.height = Math.round(bitmap.height * scale);
+        ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    }
+    const type = opts.type ?? "image/jpeg";
+    return new Promise((resolve, reject) =>
+        canvas.toBlob(b => (b ? resolve(b) : reject(new Error("Could not process image"))), type, 0.85));
+}
+
+/* ------------------------------------------------------------------ */
+/* Shop                                                                */
+/* ------------------------------------------------------------------ */
+
+export const shopService = {
+    async buyBorder(user: UserDoc, borderId: string) {
+        const b = SHOP_BORDERS.find(x => x.id === borderId);
+        if (!b || b.price === undefined) throw new Error("That border isn't for sale.");
+        if (user.ownedBorders.includes(b.id)) throw new Error("You already own this border.");
+        if (user.points < b.price) throw new Error("Not enough points.");
+        await updateDoc(doc(db, "users", user.uid), {
+            points: increment(-b.price),
+            ownedBorders: arrayUnion(b.id),
+            lastPurchase: b.id,
+        });
+    },
+
+    /** Buy one minute of a power-up. If it's already running, the minute is added on. */
+    async buyPowerup(user: UserDoc, id: PowerupId) {
+        const def = POWERUPS.find(p => p.id === id);
+        if (!def) throw new Error("Unknown power-up.");
+        if (user.points < def.price) throw new Error("Not enough points.");
+        const ref = doc(db, "users", user.uid);
+        const current = user.powerups[id];
+        const restart = () => updateDoc(ref, {
+            points: increment(-def.price),
+            [`powerups.${id}`]: { start: serverTimestamp(), seconds: POWERUP_SECONDS },
+            lastPurchase: id,
+        });
+        // Still running (with a little margin for clock differences)? Extend it.
+        if (current?.start && powerupMsLeft(user, id) > 2000) {
+            try {
+                await updateDoc(ref, {
+                    points: increment(-def.price),
+                    [`powerups.${id}`]: { start: current.start, seconds: current.seconds + POWERUP_SECONDS },
+                    lastPurchase: id,
+                });
+                return;
+            } catch {
+                // it ran out on the server just before we bought; start a fresh minute instead
+            }
+        }
+        await restart();
+    },
+};
+
+/* ------------------------------------------------------------------ */
+/* Cosmetics (cursors, dots, red dots, backgrounds)                    */
+/* ------------------------------------------------------------------ */
+
+const UPLOAD_FORMAT: Record<Slot, { opts: Parameters<typeof resizeImage>[1]; ext: string }> = {
+    // browsers only show cursors up to ~128px; 32px is the standard size
+    cursor: { opts: { width: 32, height: 32, type: "image/png" }, ext: "png" },
+    dot: { opts: { width: 256, height: 256, type: "image/png" }, ext: "png" },
+    red: { opts: { width: 256, height: 256, type: "image/png" }, ext: "png" },
+    bg: { opts: { maxSide: 1600, type: "image/jpeg" }, ext: "jpg" },
+    banner: { opts: { maxSide: 1500, type: "image/jpeg" }, ext: "jpg" },
+};
+
+export const cosmeticService = {
+    async buy(user: UserDoc, id: string) {
+        const it = findItem(id);
+        if (!it || it.price <= 0) throw new Error("That item isn't for sale.");
+        if (user.ownedItems.includes(id)) throw new Error("You already own this.");
+        if (user.points < it.price) throw new Error("Not enough points.");
+        await updateDoc(doc(db, "users", user.uid), {
+            points: increment(-it.price),
+            ownedItems: arrayUnion(id),
+            lastPurchase: id,
+        });
+    },
+
+    async equip(uid: string, slot: Slot, id: string) {
+        await updateDoc(doc(db, "users", uid), { [`equipped.${slot}`]: id || DEFAULT_ITEM[slot] });
+    },
+
+    /** Save a dot design and wear it. */
+    async saveDesign(uid: string, slot: "dot" | "red", design: DotDesign) {
+        await updateDoc(doc(db, "users", uid), {
+            [`custom.${slot}`]: design,
+            [`equipped.${slot}`]: `${slot}:custom`,
+        });
+    },
+
+    /** Upload an image for an "upload" item and wear it. */
+    async upload(uid: string, slot: Slot, file: File) {
+        if (!file.type.startsWith("image/")) throw new Error("Please choose an image.");
+        const { opts, ext } = UPLOAD_FORMAT[slot];
+        const blob = await resizeImage(file, opts);
+        const r = ref(storage, `cosmetics/${uid}/${slot}.${ext}`);
+        await uploadBytes(r, blob, { contentType: opts.type });
+        const url = `${await getDownloadURL(r)}&v=${Date.now()}`;
+        await updateDoc(doc(db, "users", uid), {
+            [`custom.${slot}Url`]: url,
+            [`equipped.${slot}`]: `${slot}:upload`,
+        });
+    },
+};
+
+/* ------------------------------------------------------------------ */
+/* Admin tools                                                         */
+/* ------------------------------------------------------------------ */
+
+export interface StatFields {
+    points: number;
+    score: number;
+    hitClicks: number;
+    totalClicks: number;
+    prestige: number;
+}
+
+export const adminService = {
+    /** Overwrite a user's stats. The all-time leaderboard entry follows the lifetime score. */
+    async setStats(user: UserDoc, stats: StatFields, targetIsAdmin = false) {
+        for (const [k, v] of Object.entries(stats)) {
+            if (!Number.isInteger(v) || v < 0) throw new Error(`${k} must be a whole number of 0 or more.`);
+        }
+        if (stats.hitClicks > stats.totalClicks) throw new Error("Dots hit can't be more than total clicks.");
+        const batch = writeBatch(db);
+        batch.update(doc(db, "users", user.uid), { ...stats });
+        if (stats.score !== user.score) {
+            batch.set(doc(db, boardName(targetIsAdmin), "all", "entries", user.uid), {
+                score: stats.score,
+                displayName: user.displayName,
+                avatarUrl: user.avatarUrl,
+                avatarIcon: user.avatarIcon,
+                border: user.border,
+                updatedAt: serverTimestamp(),
+            }, { merge: true });
+        }
+        await batch.commit();
+    },
+
+    /** Remove the user from the all-time, this year, this month and today leaderboards. */
+    async clearLeaderboards(uid: string, admin = false) {
+        const batch = writeBatch(db);
+        for (const key of currentPeriodKeys()) batch.delete(doc(db, boardName(admin), key, "entries", uid));
+        await batch.commit();
+    },
+};
+
+/* ------------------------------------------------------------------ */
+/* Leaderboards                                                        */
+/* ------------------------------------------------------------------ */
+
+/** Admins have their own leaderboards so they never compete with (or win rewards from) players. */
+export const boardName = (admin: boolean) => (admin ? "adminLeaderboards" : "leaderboards");
+const entriesCol = (period: string, admin = false) => collection(db, boardName(admin), period, "entries");
+
+export const leaderboardService = {
+    async top(period: string, n = 100, admin = false): Promise<LeaderboardEntry[]> {
+        const snap = await getDocs(query(entriesCol(period, admin), orderBy("score", "desc"), limit(n)));
+        return snap.docs.map(d => {
+            const x = d.data();
+            return {
+                uid: d.id,
+                score: x.score ?? 0,
+                displayName: x.displayName ?? "Player",
+                avatarUrl: x.avatarUrl ?? "",
+                avatarIcon: x.avatarIcon ?? "",
+                border: x.border ?? "none",
+            };
+        });
+    },
+
+    /** Returns { rank, score } for a user in a period, or null if they have no entry. */
+    async rankOf(period: string, uid: string, admin = false): Promise<{ rank: number; score: number } | null> {
+        const snap = await getDoc(doc(db, boardName(admin), period, "entries", uid));
+        if (!snap.exists()) return null;
+        const score = snap.data().score ?? 0;
+        const higher = await getCountFromServer(query(entriesCol(period, admin), where("score", ">", score)));
+        return { rank: higher.data().count + 1, score };
+    },
+};
+
+/* ------------------------------------------------------------------ */
+/* Score sync — batches clicks and writes them every few seconds       */
+/* ------------------------------------------------------------------ */
+
+const FLUSH_INTERVAL = 3000;
+const MAX_HITS_PER_WRITE = 40;   // rules allow 60
+const MAX_REDS_PER_WRITE = 15;   // rules allow 20
+const MAX_CLICKS_PER_WRITE = 150; // rules allow 200
+
+interface ScoreContext {
+    user: UserDoc;
+    isAdmin: boolean;
+    activeChallenges: Challenge[];
+}
+
+export interface ScoreSyncState {
+    /** Points (can be negative) clicked but not yet sent to Firestore */
+    pending: number;
+    /** Last save error, or null when saving works */
+    error: string | null;
+}
+
+export const scoreQueue = (() => {
+    let hits: number[] = [];
+    let reds: number[] = [];
+    let misses = 0;
+    let inFlight = false;
+    let lastDone = 0;
+    let skipChallenges = false;
+    let failures = 0;
+    let getContext: (() => ScoreContext | null) | null = null;
+    let timer: number | null = null;
+    let state: ScoreSyncState = { pending: 0, error: null };
+    const listeners = new Set<() => void>();
+
+    const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
+    function notify(error: string | null = state.error) {
+        state = { pending: sum(hits) - sum(reds), error };
+        listeners.forEach(l => l());
+    }
+
+    async function flush() {
+        const ctx = getContext?.();
+        if (!ctx || inFlight) return;
+        if (hits.length === 0 && reds.length === 0 && misses === 0) return;
+        // Rules require 2s between writes (server time). Counting from when the
+        // previous write *finished* keeps us safely past that regardless of latency.
+        if (Date.now() - lastDone < FLUSH_INTERVAL) return;
+
+        const takeHits = hits.slice(0, MAX_HITS_PER_WRITE);
+        const takeReds = reds.slice(0, MAX_REDS_PER_WRITE);
+        const takeMisses = Math.min(misses, MAX_CLICKS_PER_WRITE - takeHits.length - takeReds.length);
+        const pts = sum(takeHits) - sum(takeReds);
+        hits = hits.slice(takeHits.length);
+        reds = reds.slice(takeReds.length);
+        misses -= takeMisses;
+
+        inFlight = true;
+        const { user } = ctx;
+        try {
+            const batch = writeBatch(db);
+            const userUpdate: DocumentData = {
+                points: increment(pts),
+                score: increment(pts),
+                hitClicks: increment(takeHits.length),
+                totalClicks: increment(takeHits.length + takeReds.length + takeMisses),
+                lastPlayAt: serverTimestamp(),
+            };
+            if (takeReds.length) userUpdate.redHits = increment(takeReds.length);
+            batch.update(doc(db, "users", user.uid), userUpdate);
+            if (pts !== 0) {
+                for (const key of currentPeriodKeys()) {
+                    batch.set(doc(db, boardName(ctx.isAdmin), key, "entries", user.uid), {
+                        score: increment(pts),
+                        displayName: user.displayName,
+                        avatarUrl: user.avatarUrl,
+                        avatarIcon: user.avatarIcon,
+                        border: user.border,
+                        updatedAt: serverTimestamp(),
+                    }, { merge: true });
+                }
+                if (!skipChallenges) {
+                    const now = Date.now();
+                    for (const c of ctx.activeChallenges) {
+                        const start = c.startAt?.toMillis();
+                        if (!start) continue;
+                        const end = start + c.durationMinutes * 60_000;
+                        if (now < start || now > end - 3000) continue;
+                        batch.update(doc(db, "challenges", c.id), { [`scores.${user.uid}`]: increment(pts) });
+                    }
+                }
+            }
+            const committed = batch.commit();
+            // Firestore applies the write to the local snapshot right away, so these
+            // points move from "pending" into userData without waiting for the server.
+            notify();
+            await committed;
+            skipChallenges = false;
+            failures = 0;
+            notify(null);
+        } catch (err) {
+            console.warn("Score sync failed, will retry", err);
+            // put it back and retry without challenge writes (a challenge may have just ended)
+            failures++;
+            // After repeated failures, drop any 2x bonus (it may have expired before saving)
+            hits = [...(failures >= 3 ? takeHits.map(h => Math.min(h, 5)) : takeHits), ...hits];
+            reds = [...takeReds, ...reds];
+            misses += takeMisses;
+            skipChallenges = true;
+            notify(friendlyError(err));
+        } finally {
+            inFlight = false;
+            lastDone = Date.now();
+        }
+    }
+
+    return {
+        start(ctx: () => ScoreContext | null) {
+            getContext = ctx;
+            if (timer === null) timer = window.setInterval(flush, 500);
+        },
+        stop() {
+            if (timer !== null) window.clearInterval(timer);
+            timer = null;
+            getContext = null;
+            hits = [];
+            reds = [];
+            misses = 0;
+            notify(null);
+        },
+        addHit(points: number) { hits.push(points); notify(); },
+        /** Clicked a red dot: `penalty` points are taken away. */
+        addRed(penalty: number) { reds.push(penalty); notify(); },
+        addMiss() { misses++; },
+        pendingPoints() { return state.pending; },
+        subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l); }; },
+        getState() { return state; },
+        flush,
+    };
+})();
+
+/* ------------------------------------------------------------------ */
+/* Rewards                                                             */
+/* ------------------------------------------------------------------ */
+
+export const rewardsService = {
+    async get(year: number): Promise<RewardsDoc> {
+        const snap = await getDoc(doc(db, "rewards", String(year)));
+        if (!snap.exists()) return { tiers: [], grantedAt: null };
+        const d = snap.data();
+        return { tiers: (d.tiers ?? []) as RewardTier[], grantedAt: d.grantedAt ?? null };
+    },
+
+    async save(year: number, tiers: RewardTier[]) {
+        await setDoc(doc(db, "rewards", String(year)), { tiers }, { merge: true });
+    },
+
+    /** Admin only: give each tier's reward to the players at those ranks on the year leaderboard. */
+    async grant(year: number, tiers: RewardTier[]): Promise<number> {
+        const maxRank = Math.max(0, ...tiers.map(t => t.toRank));
+        if (maxRank === 0) return 0;
+        // Fetch extra in case old admin entries are still on the board; admins never win.
+        const raw = await leaderboardService.top(`y${year}`, maxRank + 20);
+        const adminFlags = await Promise.all(raw.map(e => userService.isAdmin(e.uid)));
+        const top = raw.filter((_, i) => !adminFlags[i]).slice(0, maxRank);
+        const batch = writeBatch(db);
+        let count = 0;
+        top.forEach((entry, i) => {
+            const rank = i + 1;
+            const tier = tiers.find(t => rank >= t.fromRank && rank <= t.toRank);
+            if (!tier) return;
+            batch.update(doc(db, "users", entry.uid), {
+                winnings: arrayUnion({ year, rank, title: tier.title }),
+            });
+            count++;
+        });
+        batch.set(doc(db, "rewards", String(year)), { grantedAt: serverTimestamp() }, { merge: true });
+        await batch.commit();
+        return count;
+    },
+};
+
+/* ------------------------------------------------------------------ */
+/* Challenges                                                          */
+/* ------------------------------------------------------------------ */
+
+function toChallenge(id: string, d: DocumentData): Challenge {
+    return {
+        id,
+        from: d.from,
+        to: d.to,
+        fromName: d.fromName ?? "Player",
+        toName: d.toName ?? "Player",
+        participants: d.participants ?? [],
+        bet: d.bet ?? 0,
+        durationMinutes: d.durationMinutes ?? 0,
+        status: d.status,
+        createdAt: d.createdAt ?? null,
+        startAt: d.startAt ?? null,
+        scores: d.scores ?? {},
+        claimed: d.claimed ?? {},
+        winner: d.winner ?? null,
+    };
+}
+
+export function computeWinner(c: Challenge): string {
+    const a = c.scores[c.from] ?? 0;
+    const b = c.scores[c.to] ?? 0;
+    return a > b ? c.from : b > a ? c.to : "tie";
+}
+
+/** What `uid` receives when claiming a closed challenge. */
+export function challengePayout(c: Challenge, uid: string): number {
+    if (c.status === "finished") {
+        if (c.winner === uid) return c.bet * 2;
+        if (c.winner === "tie") return c.bet;
+        return 0;
+    }
+    if ((c.status === "declined" || c.status === "cancelled") && c.from === uid) return c.bet;
+    return 0;
+}
+
+export const challengeService = {
+    subscribe(uid: string, cb: (list: Challenge[]) => void) {
+        return onSnapshot(
+            query(collection(db, "challenges"), where("participants", "array-contains", uid), orderBy("createdAt", "desc"), limit(100)),
+            snap => cb(snap.docs.map(d => toChallenge(d.id, d.data()))),
+            err => console.warn("Challenge listener error", err),
+        );
+    },
+
+    /** Creates a challenge and puts the challenger's bet in escrow. */
+    async create(me: UserDoc, opponent: UserDoc, bet: number, durationMinutes: number) {
+        const max = Math.min(me.points, opponent.points) - 1;
+        if (!Number.isInteger(bet) || bet < 0) throw new Error("Bet must be a whole number.");
+        if (bet > 0 && bet > max) throw new Error(`Bet must be less than both players' points (max ${Math.max(0, max)}).`);
+        if (me.uid === opponent.uid) throw new Error("You can't challenge yourself.");
+        const cRef = doc(collection(db, "challenges"));
+        const batch = writeBatch(db);
+        batch.set(cRef, {
+            from: me.uid,
+            to: opponent.uid,
+            fromName: me.displayName,
+            toName: opponent.displayName,
+            participants: [me.uid, opponent.uid],
+            bet,
+            durationMinutes,
+            status: "pending",
+            createdAt: serverTimestamp(),
+            startAt: null,
+            scores: { [me.uid]: 0, [opponent.uid]: 0 },
+            claimed: { [me.uid]: false, [opponent.uid]: false },
+            winner: null,
+        });
+        batch.update(doc(db, "users", me.uid), { points: increment(-bet), lastTx: cRef.id });
+        await batch.commit();
+        return cRef.id;
+    },
+
+    /** Opponent accepts: their bet goes into escrow and the timer starts. */
+    async accept(me: UserDoc, c: Challenge) {
+        if (c.bet > 0 && c.bet >= me.points) throw new Error("You don't have enough points to accept this bet.");
+        const batch = writeBatch(db);
+        batch.update(doc(db, "challenges", c.id), { status: "active", startAt: serverTimestamp() });
+        batch.update(doc(db, "users", me.uid), { points: increment(-c.bet), lastTx: c.id });
+        await batch.commit();
+    },
+
+    async decline(c: Challenge) {
+        await updateDoc(doc(db, "challenges", c.id), { status: "declined" });
+    },
+
+    async cancel(c: Challenge) {
+        await updateDoc(doc(db, "challenges", c.id), { status: "cancelled" });
+    },
+
+    /** Marks an expired active challenge as finished with the computed winner. */
+    async finish(challengeId: string) {
+        await runTransaction(db, async tx => {
+            const r = doc(db, "challenges", challengeId);
+            const snap = await tx.get(r);
+            if (!snap.exists()) return;
+            const c = toChallenge(snap.id, snap.data());
+            if (c.status !== "active") return;
+            tx.update(r, { status: "finished", winner: computeWinner(c) });
+        });
+    },
+
+    /** Collect winnings / refund from a closed challenge. */
+    async claim(uid: string, c: Challenge) {
+        const payout = challengePayout(c, uid);
+        const batch = writeBatch(db);
+        batch.update(doc(db, "challenges", c.id), { [`claimed.${uid}`]: true });
+        const userUpdate: DocumentData = { points: increment(payout), lastTx: c.id };
+        if (c.status === "finished" && c.winner === uid) userUpdate.challengeWins = increment(1);
+        if (c.status === "finished" && c.winner !== uid && c.winner !== "tie") userUpdate.challengeLosses = increment(1);
+        batch.update(doc(db, "users", uid), userUpdate);
+        await batch.commit();
+    },
+};
+
+export function friendlyError(err: unknown): string {
+    const code = (err as { code?: string })?.code ?? "";
+    const map: Record<string, string> = {
+        "auth/invalid-credential": "Incorrect email or password.",
+        "auth/invalid-email": "That email address doesn't look right.",
+        "auth/email-already-in-use": "An account with that email already exists.",
+        "auth/weak-password": "Password must be at least 6 characters.",
+        "auth/user-not-found": "No account with that email.",
+        "auth/too-many-requests": "Too many attempts. Try again later.",
+        "auth/popup-closed-by-user": "Sign-in popup was closed.",
+        "permission-denied": "You don't have permission to do that.",
+    };
+    if (map[code]) return map[code];
+    if (err instanceof Error) return err.message.replace(/^Firebase: /, "");
+    return "Something went wrong.";
+}

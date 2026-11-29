@@ -1,9 +1,447 @@
 rules_version = '2';
 
+// Clicky security rules.
+//
+// There is no backend, so these rules are what keeps scores honest:
+//  - Play writes are rate-limited (one write per 2s, max 60 hits / 300 points).
+//    Red dot clicks (redHits) can only lower the points in a write.
+//  - Leaderboard entries and challenge scores can only grow by exactly the amount
+//    the user's own doc grew in the same batched write.
+//  - Challenge bets use escrow: points are deducted when creating/accepting and
+//    can only be paid back out according to the challenge result.
+//  - Admins are users with a document at /admins/{uid}, or with isAdmin: true on
+//    their user doc (set either in the console).
+
 service cloud.firestore {
   match /databases/{database}/documents {
-    match /{document=**} {
-      allow read, write: if false;
+
+    function signedIn() { return request.auth != null; }
+    // Admin = a doc at /admins/{uid}, or isAdmin: true on /users/{uid} (users can never set that field themselves).
+    function isAdmin() {
+      return signedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+        || get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('isAdmin', false) == true);
+    }
+    function userPath(uid) { return /databases/$(database)/documents/users/$(uid); }
+    function challengePath(cid) { return /databases/$(database)/documents/challenges/$(cid); }
+    function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
+    function num(data, key) { return data.get(key, 0); }
+
+    // Shop prices — keep in sync with src/lib/borders.ts and src/lib/shop.ts
+    function shopBorders() {
+      return {
+        'mono': 500, 'smoke': 1000, 'sunset': 2500, 'ocean': 5000, 'toxic': 7500,
+        'stripes': 10000, 'pulse': 15000, 'glitch': 25000, 'plasma': 40000, 'lava': 60000,
+        'prism': 100000, 'void': 150000, 'diamond': 250000, 'celestial': 500000
+      };
+    }
+    // Cursors, dots, red dots, backgrounds — keep in sync with src/lib/cosmetics.ts
+    function shopItems() {
+      return {
+        'cursor:crosshair': 300, 'cursor:dot': 500, 'cursor:ring': 1000, 'cursor:plus': 2000,
+        'cursor:target': 4000, 'cursor:diamond': 8000, 'cursor:star': 15000, 'cursor:sniper': 30000,
+        'cursor:neon': 60000, 'cursor:upload': 250000,
+        'dot:silver': 300, 'dot:pearl': 600, 'dot:hollow': 1000, 'dot:bubble': 2500, 'dot:eclipse': 5000,
+        'dot:checker': 10000, 'dot:sun': 25000, 'dot:orb': 50000, 'dot:custom': 150000, 'dot:upload': 300000,
+        'red:ember': 300, 'red:hazard': 1000, 'red:crimson': 2500, 'red:magma': 5000, 'red:alarm': 10000,
+        'red:custom': 100000, 'red:upload': 200000,
+        'bg:grid': 300, 'bg:dots': 500, 'bg:diagonal': 1000, 'bg:waves': 2500, 'bg:starfield': 5000,
+        'bg:aurora': 10000, 'bg:spotlight': 15000, 'bg:parallax': 30000, 'bg:particles': 60000,
+        'bg:upload': 250000,
+        'banner:midnight': 300, 'banner:dunes': 500, 'banner:grid': 800, 'banner:topo': 1500,
+        'banner:sunset': 2500, 'banner:checker': 4000, 'banner:waves': 6000, 'banner:aurora': 10000,
+        'banner:stars': 15000, 'banner:neon': 25000, 'banner:matrix': 40000, 'banner:galaxy': 75000,
+        'banner:upload': 200000
+      };
+    }
+    function powerupPrices() {
+      return { 'shield': 80, 'slow': 120, 'big': 120, 'double': 300 };
+    }
+
+    // ---------------------------------------------------------------- admins
+    match /admins/{uid} {
+      allow read: if signedIn();
+      allow write: if false; // manage from the Firebase console
+    }
+
+    // ---------------------------------------------------------------- users
+    match /users/{uid} {
+      allow read: if signedIn();
+
+      allow create: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly([
+             'displayName', 'displayNameLower', 'avatarUrl', 'border', 'about',
+             'points', 'score', 'hitClicks', 'totalClicks', 'challengeWins', 'challengeLosses',
+             'winnings', 'createdAt'])
+        && validProfile(request.resource.data)
+        && request.resource.data.points == 0
+        && request.resource.data.score == 0
+        && request.resource.data.hitClicks == 0
+        && request.resource.data.totalClicks == 0
+        && request.resource.data.challengeWins == 0
+        && request.resource.data.challengeLosses == 0
+        && request.resource.data.winnings == []
+        && request.resource.data.createdAt == request.time;
+
+      allow update: if (signedIn() && request.auth.uid == uid
+                          && (profileUpdate() || playUpdate() || txUpdate(uid) || prestigeUpdate()
+                              || borderPurchase() || powerupPurchase() || itemPurchase() || cosmeticUpdate() || iconUpdate()))
+                    || isAdmin();
+
+      allow delete: if isAdmin();
+
+      function validProfile(d) {
+        return d.displayName is string && d.displayName.size() > 0 && d.displayName.size() <= 30
+          && d.displayNameLower == d.displayName.lower()
+          && d.avatarUrl is string && d.avatarUrl.size() <= 2048
+          && d.get('avatarIcon', '') is string && d.get('avatarIcon', '').size() <= 40
+          && d.border is string && d.border.size() <= 30
+          // shop borders can only be worn if bought
+          && (!(d.border in shopBorders()) || d.border in d.get('ownedBorders', []))
+          && d.about is string && d.about.size() <= 200;
+      }
+
+      function profileUpdate() {
+        return changed().hasOnly(['displayName', 'displayNameLower', 'avatarUrl', 'avatarIcon', 'border', 'about'])
+          // picking a new icon costs points (see iconUpdate); removing it is free
+          && (!('avatarIcon' in changed()) || request.resource.data.avatarIcon == '')
+          && validProfile(request.resource.data);
+      }
+
+      // Changing to a new profile icon costs 10 points.
+      function iconUpdate() {
+        let n = request.resource.data;
+        let o = resource.data;
+        return changed().hasOnly(['avatarIcon', 'avatarUrl', 'points'])
+          && 'avatarIcon' in changed()
+          && n.avatarIcon is string && n.avatarIcon.size() > 0 && n.avatarIcon.size() <= 40
+          && (!('avatarUrl' in changed()) || n.avatarUrl == '')
+          && num(n, 'points') - num(o, 'points') == -10
+          && num(n, 'points') >= 0;
+      }
+
+      // Clicking the dot
+      function playUpdate() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let pts = num(n, 'points') - num(o, 'points');
+        let hits = num(n, 'hitClicks') - num(o, 'hitClicks');
+        let clicks = num(n, 'totalClicks') - num(o, 'totalClicks');
+        let reds = num(n, 'redHits') - num(o, 'redHits');
+        // 2x power-up (15s grace because clicks are saved in batches)
+        let dbl = o.get('powerups', {}).get('double', null);
+        let mult = (dbl != null && dbl.start + duration.value(dbl.seconds + 15, 's') > request.time) ? 2 : 1;
+        return changed().hasOnly(['points', 'score', 'hitClicks', 'totalClicks', 'redHits', 'lastPlayAt'])
+          && n.lastPlayAt == request.time
+          && request.time > o.get('lastPlayAt', timestamp.value(0)) + duration.value(2, 's')
+          && hits >= 0 && hits <= 60
+          && reds >= 0 && reds <= 20
+          && clicks >= hits + reds && clicks <= 200
+          // each white dot is worth 1-5, each red dot costs up to 5
+          && pts <= hits * 5 * mult
+          && pts >= hits - reds * 5
+          && num(n, 'score') - num(o, 'score') == pts;
+      }
+
+      // Reaching 1B points: points drop by exactly 1B and prestige goes up by 1.
+      function prestigeUpdate() {
+        let n = request.resource.data;
+        let o = resource.data;
+        return changed().hasOnly(['points', 'prestige', 'lastPrestigeAt'])
+          && num(o, 'points') >= 1000000000
+          && num(n, 'points') == num(o, 'points') - 1000000000
+          && num(n, 'prestige') == num(o, 'prestige') + 1
+          && n.lastPrestigeAt == request.time;
+      }
+
+      function borderPurchase() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let id = n.lastPurchase;
+        let owned = o.get('ownedBorders', []);
+        return changed().hasOnly(['points', 'ownedBorders', 'lastPurchase'])
+          && id is string && id in shopBorders()
+          && !(id in owned)
+          && n.ownedBorders.size() == owned.size() + 1
+          && n.ownedBorders.hasAll(owned)
+          && id in n.ownedBorders
+          && num(n, 'points') - num(o, 'points') == -shopBorders()[id]
+          && num(n, 'points') >= 0;
+      }
+
+      function itemPurchase() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let id = n.lastPurchase;
+        let owned = o.get('ownedItems', []);
+        return changed().hasOnly(['points', 'ownedItems', 'lastPurchase'])
+          && id is string && id in shopItems()
+          && !(id in owned)
+          && n.ownedItems.size() == owned.size() + 1
+          && n.ownedItems.hasAll(owned)
+          && id in n.ownedItems
+          && num(n, 'points') - num(o, 'points') == -shopItems()[id]
+          && num(n, 'points') >= 0;
+      }
+
+      function canWear(id, slot, owned) {
+        return id == slot + ':default' || (id is string && id.matches('^' + slot + ':.*') && id in owned);
+      }
+
+      // Equip cosmetics, save dot designs, set uploaded images — only for items you own.
+      function cosmeticUpdate() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let owned = n.get('ownedItems', []);
+        let e = n.get('equipped', {});
+        let c = n.get('custom', {});
+        let ck = c.diff(o.get('custom', {})).affectedKeys();
+        return changed().hasOnly(['equipped', 'custom'])
+          && e.keys().hasOnly(['cursor', 'dot', 'red', 'bg', 'banner'])
+          && canWear(e.get('cursor', 'cursor:default'), 'cursor', owned)
+          && canWear(e.get('dot', 'dot:default'), 'dot', owned)
+          && canWear(e.get('red', 'red:default'), 'red', owned)
+          && canWear(e.get('bg', 'bg:default'), 'bg', owned)
+          && canWear(e.get('banner', 'banner:default'), 'banner', owned)
+          && c.keys().hasOnly(['dot', 'red', 'dotUrl', 'redUrl', 'cursorUrl', 'bgUrl', 'bannerUrl'])
+          && (!('dot' in ck) || ('dot:custom' in owned && c.dot is map && c.dot.size() <= 10))
+          && (!('red' in ck) || ('red:custom' in owned && c.red is map && c.red.size() <= 10))
+          && (!('dotUrl' in ck) || ('dot:upload' in owned && c.dotUrl is string && c.dotUrl.size() <= 2048))
+          && (!('redUrl' in ck) || ('red:upload' in owned && c.redUrl is string && c.redUrl.size() <= 2048))
+          && (!('cursorUrl' in ck) || ('cursor:upload' in owned && c.cursorUrl is string && c.cursorUrl.size() <= 2048))
+          && (!('bgUrl' in ck) || ('bg:upload' in owned && c.bgUrl is string && c.bgUrl.size() <= 2048))
+          && (!('bannerUrl' in ck) || ('banner:upload' in owned && c.bannerUrl is string && c.bannerUrl.size() <= 2048));
+      }
+
+      // One minute per purchase: start fresh (start = now), or extend a running one by 60s.
+      function powerupPurchase() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let id = n.lastPurchase;
+        let before = o.get('powerups', {});
+        let p = n.powerups[id];
+        let old = before.get(id, null);
+        let running = old != null && old.start + duration.value(old.seconds, 's') > request.time;
+        return changed().hasOnly(['points', 'powerups', 'lastPurchase'])
+          && id is string && id in powerupPrices()
+          && n.powerups.diff(before).affectedKeys().hasOnly([id])
+          && p.keys().hasOnly(['start', 'seconds'])
+          && ((p.start == request.time && p.seconds == 60)
+              || (running && p.start == old.start && p.seconds == old.seconds + 60))
+          && num(n, 'points') - num(o, 'points') == -powerupPrices()[id]
+          && num(n, 'points') >= 0;
+      }
+
+      // Challenge escrow / payout. `lastTx` names the challenge being settled.
+      function txUpdate(uid) {
+        let cid = request.resource.data.lastTx;
+        let delta = num(request.resource.data, 'points') - num(resource.data, 'points');
+        return changed().hasOnly(['points', 'lastTx', 'challengeWins', 'challengeLosses'])
+          && cid is string
+          && num(request.resource.data, 'challengeWins') - num(resource.data, 'challengeWins') in [0, 1]
+          && num(request.resource.data, 'challengeLosses') - num(resource.data, 'challengeLosses') in [0, 1]
+          && (exists(challengePath(cid))
+                ? existingTx(uid, get(challengePath(cid)).data, getAfter(challengePath(cid)).data, delta)
+                : newChallengeTx(uid, getAfter(challengePath(cid)).data, delta));
+      }
+
+      function newChallengeTx(uid, c, delta) {
+        return c.from == uid && c.status == 'pending' && delta == -c.bet;
+      }
+
+      function existingTx(uid, before, after, delta) {
+        return (before.status == 'pending' && after.status == 'active' && before.to == uid && delta == -before.bet)
+          || (before.claimed[uid] == false && after.claimed[uid] == true && delta == payout(after, uid));
+      }
+
+      function payout(c, uid) {
+        return c.status == 'finished'
+          ? (c.winner == uid ? c.bet * 2 : (c.winner == 'tie' ? c.bet : 0))
+          : ((c.status == 'declined' || c.status == 'cancelled') && c.from == uid ? c.bet : 0);
+      }
+    }
+
+    // ---------------------------------------------------------------- leaderboards
+    // leaderboards/{all | y2026 | m2026-11 | d2026-11-29}/entries/{uid}   (UTC)
+    match /leaderboards/{period}/entries/{uid} {
+      allow read: if signedIn();
+      // Players only — admins have their own boards below. Admins may edit other players' entries (admin tools).
+      allow create, update: if (signedIn() && request.auth.uid == uid
+                                  && validPeriod(period)
+                                  && validEntry(uid)
+                                  && !isAdmin())
+                               || (isAdmin() && request.auth.uid != uid);
+      allow delete: if isAdmin();
+
+      function validPeriod(p) {
+        let t = request.time;
+        let y = string(t.year());
+        let m = string(t.month());
+        let d = string(t.day());
+        return p == 'all' || p == 'y' + y || p == 'm' + y + '-' + m || p == 'd' + y + '-' + m + '-' + d;
+      }
+
+      function validEntry(uid) {
+        let n = request.resource.data;
+        let before = resource == null ? 0 : resource.data.get('score', 0);
+        let userAfter = getAfter(userPath(uid)).data;
+        let userBefore = get(userPath(uid)).data;
+        return n.keys().hasOnly(['score', 'displayName', 'avatarUrl', 'avatarIcon', 'border', 'updatedAt'])
+          && n.get('avatarIcon', '') is string && n.get('avatarIcon', '').size() <= 40
+          && n.updatedAt == request.time
+          && userAfter.lastPlayAt == request.time
+          && n.score - before == num(userAfter, 'score') - num(userBefore, 'score')
+          && n.displayName is string && n.displayName.size() <= 30
+          && n.avatarUrl is string && n.avatarUrl.size() <= 2048
+          && n.border is string && n.border.size() <= 30;
+      }
+    }
+
+    // ---------------------------------------------------------------- admin leaderboards
+    // Same shape and checks as the player boards, but only admins can be on them.
+    match /adminLeaderboards/{period}/entries/{uid} {
+      allow read: if signedIn();
+      allow create, update: if isAdmin()
+        && ((request.auth.uid == uid && validPeriod(period) && validEntry(uid)) || request.auth.uid != uid);
+      allow delete: if isAdmin();
+
+      function validPeriod(p) {
+        let t = request.time;
+        let y = string(t.year());
+        let m = string(t.month());
+        let d = string(t.day());
+        return p == 'all' || p == 'y' + y || p == 'm' + y + '-' + m || p == 'd' + y + '-' + m + '-' + d;
+      }
+
+      function validEntry(uid) {
+        let n = request.resource.data;
+        let before = resource == null ? 0 : resource.data.get('score', 0);
+        let userAfter = getAfter(userPath(uid)).data;
+        let userBefore = get(userPath(uid)).data;
+        return n.keys().hasOnly(['score', 'displayName', 'avatarUrl', 'avatarIcon', 'border', 'updatedAt'])
+          && n.updatedAt == request.time
+          && userAfter.lastPlayAt == request.time
+          && n.score - before == num(userAfter, 'score') - num(userBefore, 'score');
+      }
+    }
+
+    // ---------------------------------------------------------------- rewards
+    match /rewards/{year} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------------------------------------------------------------- challenges
+    match /challenges/{cid} {
+      allow read: if signedIn() && (request.auth.uid in resource.data.participants || isAdmin());
+
+      allow create: if signedIn() && validNewChallenge(cid);
+
+      allow update: if signedIn() && request.auth.uid in resource.data.participants && (
+           acceptChallenge(cid)
+        || declineChallenge()
+        || cancelChallenge()
+        || scoreChallenge()
+        || finishChallenge()
+        || claimChallenge(cid)
+      );
+
+      allow delete: if isAdmin();
+
+      function endTime() {
+        return resource.data.startAt + duration.value(resource.data.durationMinutes, 'm');
+      }
+
+      function betOk(bet, uid) {
+        return bet == 0 || bet < get(userPath(uid)).data.get('points', 0);
+      }
+
+      function validNewChallenge(cid) {
+        let c = request.resource.data;
+        let me = request.auth.uid;
+        return c.keys().hasOnly(['from', 'to', 'fromName', 'toName', 'participants', 'bet', 'durationMinutes',
+                                 'status', 'createdAt', 'startAt', 'scores', 'claimed', 'winner'])
+          && c.from == me
+          && c.to is string && c.to != me
+          && exists(userPath(c.to))
+          && c.participants == [me, c.to]
+          && c.fromName is string && c.fromName.size() <= 30
+          && c.toName is string && c.toName.size() <= 30
+          && c.bet is int && c.bet >= 0
+          && betOk(c.bet, me) && betOk(c.bet, c.to)
+          && c.durationMinutes is int && c.durationMinutes >= 1 && c.durationMinutes <= 10080
+          && c.status == 'pending'
+          && c.createdAt == request.time
+          && c.startAt == null
+          && c.winner == null
+          && c.scores.keys().hasOnly([me, c.to]) && c.scores[me] == 0 && c.scores[c.to] == 0
+          && c.claimed.keys().hasOnly([me, c.to]) && c.claimed[me] == false && c.claimed[c.to] == false
+          // the challenger's bet must be escrowed in the same batch
+          && getAfter(userPath(me)).data.lastTx == cid;
+      }
+
+      function acceptChallenge(cid) {
+        let me = request.auth.uid;
+        return resource.data.status == 'pending'
+          && resource.data.to == me
+          && changed().hasOnly(['status', 'startAt'])
+          && request.resource.data.status == 'active'
+          && request.resource.data.startAt == request.time
+          && betOk(resource.data.bet, me)
+          // the opponent's bet must be escrowed in the same batch
+          && getAfter(userPath(me)).data.lastTx == cid;
+      }
+
+      function declineChallenge() {
+        return resource.data.status == 'pending'
+          && resource.data.to == request.auth.uid
+          && changed().hasOnly(['status'])
+          && request.resource.data.status == 'declined';
+      }
+
+      function cancelChallenge() {
+        return resource.data.status == 'pending'
+          && resource.data.from == request.auth.uid
+          && changed().hasOnly(['status'])
+          && request.resource.data.status == 'cancelled';
+      }
+
+      // A player's challenge score grows by exactly what they earned in the same play write.
+      function scoreChallenge() {
+        let me = request.auth.uid;
+        let userAfter = getAfter(userPath(me)).data;
+        let userBefore = get(userPath(me)).data;
+        return resource.data.status == 'active'
+          && request.time < endTime()
+          && changed().hasOnly(['scores'])
+          && request.resource.data.scores.diff(resource.data.scores).affectedKeys().hasOnly([me])
+          && userAfter.lastPlayAt == request.time
+          && request.resource.data.scores[me] - resource.data.scores[me]
+               == num(userAfter, 'score') - num(userBefore, 'score');
+      }
+
+      function finishChallenge() {
+        let s = resource.data.scores;
+        let a = s[resource.data.from];
+        let b = s[resource.data.to];
+        let winner = a > b ? resource.data.from : (b > a ? resource.data.to : 'tie');
+        return resource.data.status == 'active'
+          && request.time >= endTime()
+          && changed().hasOnly(['status', 'winner'])
+          && request.resource.data.status == 'finished'
+          && request.resource.data.winner == winner;
+      }
+
+      // Flip your own claimed flag; the payout itself is checked in the users rules.
+      function claimChallenge(cid) {
+        let me = request.auth.uid;
+        return resource.data.status in ['finished', 'declined', 'cancelled']
+          && changed().hasOnly(['claimed'])
+          && request.resource.data.claimed.diff(resource.data.claimed).affectedKeys().hasOnly([me])
+          && resource.data.claimed[me] == false
+          && request.resource.data.claimed[me] == true
+          && getAfter(userPath(me)).data.lastTx == cid;
+      }
     }
   }
 }

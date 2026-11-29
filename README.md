@@ -1,73 +1,68 @@
-# React + TypeScript + Vite
+# Clicky
 
-This template provides a minimal setup to get React working in Vite with HMR and some ESLint rules.
+Click the dot as it moves, shrinks and grows. Smaller dot = more points (1–5).
+Red dots also appear (up to 5 at once) — clicking one costs 5 points. Each disappears on its own after a random 4–30 seconds.
+Built with React, Vite and Firebase (Auth, Firestore, Storage).
 
-Currently, two official plugins are available:
+## Running locally
 
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Babel](https://babeljs.io/) (or [oxc](https://oxc.rs) when used in [rolldown-vite](https://vite.dev/guide/rolldown)) for Fast Refresh
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/) for Fast Refresh
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
+```bash
+npm install
+# .env needs VITE_API_KEY=<your Firebase web API key>
+npm run dev
 ```
 
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
+## Firebase setup
 
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
+1. **Authentication** → enable the **Email/Password** and **Google** sign-in providers.
+2. **Deploy rules and indexes** (the app won't work with the default deny-all rules):
 
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+   ```bash
+   firebase deploy --only firestore:rules,firestore:indexes,storage
+   ```
+
+3. **Storage** must be enabled for profile picture uploads.
+4. **Admins**: in the Firestore console, either
+   - open `users/{userId}` and add a field `isAdmin` (type boolean) = `true`, or
+   - create a document at `admins/{userId}` (any content, e.g. `{}`).
+
+   The user ID is shown on every profile page. Admins get an "Administrator" badge on their
+   profile and can edit/grant yearly rewards, edit any profile, and edit or reset any player's
+   points, lifetime score, accuracy and leaderboard entries. To remove an admin, delete that
+   field or document.
+
+## How it works
+
+| Collection | Purpose |
+| --- | --- |
+| `users/{uid}` | Profile (name, picture, border, about), `points` balance, lifetime `score`, stats, `winnings` |
+| `leaderboards/{period}/entries/{uid}` | Score per period. Period keys are UTC: `all`, `y2026`, `m2026-11`, `d2026-11-29` |
+| `challenges/{id}` | Head-to-head duels with an optional bet |
+| `rewards/{year}` | Reward tiers for the yearly leaderboard (admin-editable) |
+| `admins/{uid}` | Marks a user as admin (console only) |
+
+- **Scoring**: clicks are batched and written every ~3s. Firestore rules cap each write
+  (≤60 hits, ≤5 points per hit, one write per 2s), and leaderboard / challenge scores
+  can only grow by exactly what the user's own doc grew in the same batch.
+- **Leaderboards** cover lifetime click score for all time, this year, month and day (UTC).
+  Challenge bets don't affect leaderboards — they only move the `points` balance.
+- **Challenges**: the challenger picks a duration and a bet. Bets must be less than both players'
+  points (0 = friendly). The bet is held in escrow when sending; the opponent's bet is held when
+  they accept, which starts the timer. When time runs out the winner gets both bets, a tie refunds
+  both, and declined/cancelled challenges refund the challenger. Settlement happens automatically
+  in the app.
+- **Prestige**: reaching 1,000,000,000 points automatically resets points (minus exactly 1B) and
+  adds a prestige level, shown top-right and on the profile. The rules only allow it at 1B+.
+- **Banners**: profile banners (patterns, animated, or upload your own) bought in the shop.
+- **Borders**: free ones unlock at lifetime score thresholds; shop borders are bought with points
+  (`src/lib/borders.ts`).
+- **Shop power-ups** (`src/lib/shop.ts`): Shield (no red dots) 80, Slow-mo 120, Big dot 120,
+  2× points 300. Each purchase lasts 1 minute and stacks.
+- **Cosmetics** (`src/lib/cosmetics.ts`): cursors, white dots, red dots and arena backgrounds, each
+  with a "designer" and/or "upload your own" top tier. Red dots always keep a red glow.
+- **Profile icons**: pick an icon + colors in the shop; changing to a new icon costs 10 points.
+- **Admins** play on separate `adminLeaderboards` and are never granted yearly rewards.
+  **Prices are also in `firestore.rules`** (`shopBorders()` / `powerupPrices()`) — change both together.
+
+Since there are no Cloud Functions, the rules make cheating hard but not impossible —
+a determined user could still script "perfect" clicks within the rate limits.
