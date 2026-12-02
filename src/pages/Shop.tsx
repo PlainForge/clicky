@@ -3,7 +3,7 @@ import { useSearchParams } from "react-router";
 import { Check, ChevronLeft, ChevronRight, Clock, Lock, Palette, ShoppingBag, Upload } from "lucide-react";
 import { useMain } from "../contexts/MainContext";
 import { cosmeticService, friendlyError, ICON_PRICE, shopService, userService } from "../lib/firebaseService";
-import { POWERUPS, powerupMsLeft } from "../lib/shop";
+import { MAX_WHITE_DOTS, MULTI_SLOTS, multiLeft, POWERUPS, powerupMsLeft } from "../lib/shop";
 import { SHOP_BORDERS, type BorderPreset } from "../lib/borders";
 import { cursorCss, cursorSvgUrl, itemsFor, type ShopItem, type Slot } from "../lib/cosmetics";
 import { AVATAR_ICONS, ICON_BACKGROUNDS, ICON_COLORS, encodeAvatarIcon, parseAvatarIcon } from "../lib/avatarIcons";
@@ -170,24 +170,29 @@ function PowerupsTab({ user, busy, act }: { user: UserDoc; busy: string | null; 
     }, []);
     return (
         <section>
-            <p className="muted small">Each lasts 1 minute. Buy again to add another minute — they stack.</p>
+            <p className="muted small">Each lasts 1 minute. Buy again to add another minute, so they stack. Extra dots stack up to 5 white dots, each with its own minute.</p>
             <div className="powerup-grid">
                 {POWERUPS.map(p => {
                     const left = powerupMsLeft(user, p.id, now);
+                    const isMulti = p.id === "multi";
+                    const extra = isMulti ? multiLeft(user, now).length : 0;
+                    const full = isMulti && extra >= MULTI_SLOTS.length;
                     return (
                         <div key={p.id} className={`card powerup-card ${left > 0 ? "active" : ""} ${p.id === "double" ? "premium" : ""}`}>
                             <div className="powerup-top">
                                 <span className="powerup-icon"><PowerupIcon id={p.id} /></span>
                                 {left > 0 && <span className="chip"><Clock size={12} /> {formatDuration(left)}</span>}
+                                {isMulti && <span className="chip">{1 + extra}/{MAX_WHITE_DOTS} dots</span>}
                             </div>
                             <b>{p.name}</b>
                             <p className="muted small">{p.description}</p>
                             <button
                                 className="btn primary small"
-                                disabled={user.points < p.price || busy === p.id}
-                                onClick={() => act(p.id, () => shopService.buyPowerup(user, p.id), `${p.name} ${left > 0 ? "extended" : "activated"}! +1 minute.`, true)}
+                                disabled={user.points < p.price || busy === p.id || full}
+                                onClick={() => act(p.id, () => shopService.buyPowerup(user, p.id),
+                                    isMulti ? `Extra dot added! ${2 + extra} white dots for 1 minute.` : `${p.name} ${left > 0 ? "extended" : "activated"}! +1 minute.`, true)}
                             >
-                                {busy === p.id ? "Buying…" : <>{left > 0 ? "+1 min" : "Buy"} · {p.price.toLocaleString()}</>}
+                                {busy === p.id ? "Buying…" : full ? "Max 5 dots" : <>{isMulti ? (extra ? "+1 dot" : "Buy") : left > 0 ? "+1 min" : "Buy"} · {p.price.toLocaleString()}</>}
                             </button>
                         </div>
                     );

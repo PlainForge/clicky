@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useParams } from "react-router";
-import { Camera, Check, Copy, Lock, Pencil, RotateCcw, ShieldCheck, Star, Swords, Trophy } from "lucide-react";
+import { Camera, Check, Copy, Eye, EyeOff, Hand, History, Lock, Pencil, RotateCcw, ShieldCheck, Star, Swords, Trophy, UserCheck, UserPlus, Users } from "lucide-react";
 import { useMain } from "../contexts/MainContext";
-import { adminService, friendlyError, leaderboardService, MAX_ABOUT, MAX_NAME, userService, type StatFields } from "../lib/firebaseService";
+import {
+    adminService, friendlyError, friendService, leaderboardService, MAX_ABOUT, MAX_FOLLOWING, MAX_NAME,
+    pingBlockedUntil, pingService, userService, type StatFields,
+} from "../lib/firebaseService";
+import { useFriends } from "../lib/useFriends";
+import { usePresence } from "../lib/presence";
+import { boardLabel } from "../lib/boards";
+import { formatDuration } from "../lib/format";
 import { PERIOD_TYPES, periodKey } from "../lib/periods";
 import { BORDERS, isBorderUnlocked } from "../lib/borders";
-import type { UserDoc } from "../lib/types";
+import type { Ping, UserDoc, Winning } from "../lib/types";
 import Avatar from "../components/Avatar";
 import Loading from "../components/Loading";
 import Points from "../components/Points";
@@ -13,6 +20,7 @@ import ChallengeModal from "../components/ChallengeModal";
 import ProfileBanner from "../components/ProfileBanner";
 import { useConfirm } from "../lib/useConfirm";
 import type { ConfirmOptions } from "../components/ConfirmDialog";
+import Portal from "../components/Portal";
 
 type Ranks = Record<string, { rank: number; score: number } | null>;
 
@@ -20,6 +28,13 @@ export default function Profile() {
     const { uid = "" } = useParams();
     const { userData, isAdmin } = useMain();
     const isSelf = userData?.uid === uid;
+    const { friends, relation, friendship } = useFriends();
+    const isOnline = usePresence();
+    const rel = isSelf ? "none" : relation(uid);
+    const [friendCount, setFriendCount] = useState<{ uid: string; n: number } | null>(null);
+    const [friendBusy, setFriendBusy] = useState(false);
+    const [actionMsg, setActionMsg] = useState("");
+    const [confirmDialog, ask] = useConfirm();
 
     const [other, setOther] = useState<{ uid: string; data: UserDoc | null } | null>(null);
     const [ranks, setRanks] = useState<{ uid: string; ranks: Ranks } | null>(null);
@@ -43,6 +58,8 @@ export default function Profile() {
             const admin = await userService.isAdmin(uid);
             if (!alive) return;
             setTargetAdmin(admin);
+            // only admins can see the admin leaderboards
+            if (admin && !isAdmin) { setRanks({ uid, ranks: {} }); return; }
             const list = await Promise.all(PERIOD_TYPES.map(p => leaderboardService.rankOf(periodKey(p.type), uid, admin).catch(() => null)));
             if (!alive) return;
             const r: Ranks = {};
@@ -50,7 +67,15 @@ export default function Profile() {
             setRanks({ uid, ranks: r });
         })();
         return () => { alive = false; };
-    }, [uid, reload]);
+    }, [uid, reload, isAdmin]);
+
+    // Other players' friend count (your own comes live from your friend list)
+    useEffect(() => {
+        if (isSelf) return;
+        let alive = true;
+        friendService.count(uid).then(n => { if (alive) setFriendCount({ uid, n }); }).catch(() => {});
+        return () => { alive = false; };
+    }, [uid, isSelf, rel]);
 
     const profile: UserDoc | null | undefined = isSelf ? userData : (other?.uid === uid ? other.data : undefined);
 
@@ -60,6 +85,37 @@ export default function Profile() {
     const accuracy = profile.totalClicks ? Math.round((profile.hitClicks / profile.totalClicks) * 100) : 0;
     const canEdit = isSelf || isAdmin;
     const currentRanks = ranks?.uid === uid ? ranks.ranks : null;
+
+    const friendsShown = isSelf ? friends.length : (friendCount?.uid === uid ? friendCount.n : null);
+    const online = isSelf || isOnline(uid);
+    const following = !!userData?.following.includes(uid);
+    const f = friendship(uid);
+
+    const friendAct = async (fn: () => Promise<unknown>) => {
+        setFriendBusy(true);
+        setActionMsg("");
+        try { await fn(); } catch (err) { setActionMsg(friendlyError(err)); } finally { setFriendBusy(false); }
+    };
+    const unfriend = async () => {
+        if (!f || !userData) return;
+        const ok = await ask({ title: `Remove ${profile.displayName}?`, message: <>You'll stop being friends with <b>{profile.displayName}</b>.</>, confirmLabel: "Remove friend" });
+        if (!ok) return;
+        await friendAct(async () => {
+            await friendService.remove(f);
+            if (following) await userService.setFollowing(userData.uid, userData.following.filter(x => x !== uid));
+        });
+    };
+    const toggleFollow = () => {
+        if (!userData) return;
+        if (!following && userData.following.length >= MAX_FOLLOWING) {
+            setActionMsg(`You can follow up to ${MAX_FOLLOWING} friends.`);
+            return;
+        }
+        void friendAct(() => userService.setFollowing(
+            userData.uid,
+            following ? userData.following.filter(x => x !== uid) : [...userData.following, uid],
+        ));
+    };
 
     const copyId = async () => {
         await navigator.clipboard.writeText(profile.uid);
@@ -71,8 +127,21 @@ export default function Profile() {
         <div className="page profile">
             <div className="card profile-card">
                 <ProfileBanner id={profile.equipped.banner} uploadUrl={profile.custom.bannerUrl} />
-                <Avatar url={profile.avatarUrl} icon={profile.avatarIcon} name={profile.displayName} border={profile.border} size={112} />
+                <Avatar url={profile.avatarUrl} icon={profile.avatarIcon} name={profile.displayName} border={profile.border} size={112} online={online} />
                 <h1 className="profile-name">{profile.displayName}</h1>
+                <div className="profile-tags">
+                    <span className={`online-pill ${online ? "" : "off"}`}>{online ? "● Online" : "○ Offline"}</span>
+                    {friendsShown !== null && (
+                        isSelf ? (
+                            <Link to="/friends" className="friend-count clickable" title="See your friends">
+                                <Users size={14} /> {friendsShown.toLocaleString()} {friendsShown === 1 ? "friend" : "friends"}
+                            </Link>
+                        ) : (
+                            <span className="friend-count"><Users size={14} /> {friendsShown.toLocaleString()} {friendsShown === 1 ? "friend" : "friends"}</span>
+                        )
+                    )}
+                    {rel === "friends" && <span className="friend-count"><UserCheck size={14} /> Your friend</span>}
+                </div>
                 {profile.prestige > 0 && (
                     <span className="prestige-badge" title="Times this player reached 1B points">
                         <Star size={15} fill="currentColor" /> Prestige {profile.prestige}
@@ -96,7 +165,34 @@ export default function Profile() {
                     {!isSelf && userData && (
                         <button className="btn primary" onClick={() => setChallenging(true)}><Swords size={16} /> Challenge</button>
                     )}
+                    {!isSelf && userData && rel === "none" && (
+                        <button className="btn" disabled={friendBusy} onClick={() => friendAct(() => friendService.request(userData, profile))}>
+                            <UserPlus size={16} /> Add friend
+                        </button>
+                    )}
+                    {!isSelf && rel === "sent" && f && (
+                        <button className="btn" disabled={friendBusy} onClick={() => friendAct(() => friendService.remove(f))} title="Cancel request">
+                            <Check size={16} /> Request sent
+                        </button>
+                    )}
+                    {!isSelf && rel === "received" && f && (
+                        <button className="btn primary" disabled={friendBusy} onClick={() => friendAct(() => friendService.respond(f, true))}>
+                            <UserPlus size={16} /> Accept friend request
+                        </button>
+                    )}
+                    {!isSelf && rel === "friends" && userData && (
+                        <>
+                            <PingButton me={userData} to={uid} onError={setActionMsg} />
+                            <button className={`btn ${following ? "active-toggle" : ""}`} disabled={friendBusy} onClick={toggleFollow}
+                                title={following ? "Stop showing their stats on your game page" : "Show their live stats on your game page"}>
+                                {following ? <><EyeOff size={16} /> Unfollow stats</> : <><Eye size={16} /> Follow stats</>}
+                            </button>
+                            <button className="btn ghost" disabled={friendBusy} onClick={unfriend}><UserCheck size={16} /> Friends</button>
+                        </>
+                    )}
+                    <Link className="btn ghost" to={`/history/${profile.uid}`}><History size={16} /> Duel history</Link>
                 </div>
+                {actionMsg && <p className="error small">{actionMsg}</p>}
             </div>
 
             <div className="stats-grid">
@@ -104,47 +200,32 @@ export default function Profile() {
                 <Stat label="Points" value={profile.points} />
                 <Stat label="Lifetime score" value={profile.score} />
                 <Stat label="Accuracy" text={`${accuracy}%`} />
+                <Stat label="Best streak" text={`${profile.bestStreak.toLocaleString()}×`} />
                 <Stat label="Dots hit" value={profile.hitClicks} />
+                <Stat label="Duels won" text={profile.challengeWins.toLocaleString()} />
             </div>
 
             {isAdmin && <AdminStats profile={profile} targetIsAdmin={targetAdmin} onChanged={() => setReload(r => r + 1)} />}
 
             <section className="card">
                 <h2><Trophy size={18} /> {targetAdmin ? "Admin leaderboard placement" : "Leaderboard placement"}</h2>
-                <div className="ranks">
+                {targetAdmin && !isAdmin ? (
+                    <p className="muted small">Admins play on their own leaderboard, which only admins can see.</p>
+                ) : <div className="ranks">
                     {PERIOD_TYPES.map(p => {
                         const r = currentRanks?.[p.type];
                         return (
                             <div key={p.type} className="rank-box">
-                                <span className="muted small">{p.type === "all" ? "All time" : `This ${p.type}`}</span>
+                                <span className="muted small">{p.type === "all" ? "All time" : p.type === "day" ? "Today" : `This ${p.type}`}</span>
                                 <span className="rank-value">{currentRanks ? (r ? `#${r.rank}` : "—") : "…"}</span>
                                 <span className="muted small">{r ? `${r.score.toLocaleString()} pts` : ""}</span>
                             </div>
                         );
                     })}
-                </div>
+                </div>}
             </section>
 
-            <section className="card">
-                <h2>🏆 Winnings</h2>
-                <div className="duel-record">
-                    <span><b>{profile.challengeWins}</b> challenges won</span>
-                    <span><b>{profile.challengeLosses}</b> lost</span>
-                </div>
-                {profile.winnings.length === 0 ? (
-                    <p className="muted">No yearly rewards yet.</p>
-                ) : (
-                    <ul className="winnings">
-                        {[...profile.winnings].sort((a, b) => b.year - a.year || a.rank - b.rank).map((w, i) => (
-                            <li key={i}>
-                                <span className="win-rank">#{w.rank}</span>
-                                <span>{w.title}</span>
-                                <span className="muted">{w.year}</span>
-                            </li>
-                        ))}
-                    </ul>
-                )}
-            </section>
+            <Winnings profile={profile} isSelf={isSelf} />
 
             {editing && (
                 <EditProfile
@@ -156,7 +237,111 @@ export default function Profile() {
                 />
             )}
             {challenging && <ChallengeModal opponent={profile} onClose={() => setChallenging(false)} />}
+            {confirmDialog}
         </div>
+    );
+}
+
+/** Ping a friend. Spamming it gives you a timeout (enforced in firestore.rules). */
+function PingButton({ me, to, onError }: { me: UserDoc; to: string; onError: (m: string) => void }) {
+    const [ping, setPing] = useState<Ping | null>(null);
+    const [busy, setBusy] = useState(false);
+    const [sent, setSent] = useState(false);
+    const [now, setNow] = useState(() => Date.now());
+    useEffect(() => pingService.subscribeOutgoing(me.uid, to, setPing), [me.uid, to]);
+    const blocked = pingBlockedUntil(ping);
+    const waiting = blocked.until > now;
+    useEffect(() => {
+        if (!waiting) return;
+        const t = window.setInterval(() => setNow(Date.now()), 500);
+        return () => window.clearInterval(t);
+    }, [waiting]);
+
+    const send = async () => {
+        setBusy(true);
+        onError("");
+        try {
+            await pingService.send(me, to, ping);
+            setSent(true);
+            setTimeout(() => setSent(false), 1500);
+        } catch (err) {
+            onError(friendlyError(err));
+        } finally {
+            setBusy(false);
+            setNow(Date.now());
+        }
+    };
+
+    const timedOut = waiting && blocked.timeout;
+    return (
+        <button className={`btn ${sent ? "pinged" : ""}`} disabled={busy || waiting} onClick={send}
+            title={timedOut ? "You pinged too much. Wait for the timeout to end." : "Send them a ping notification"}>
+            <Hand size={16} />
+            {timedOut ? `Timeout ${formatDuration(blocked.until - now)}` : sent ? "Pinged!" : "Ping"}
+        </button>
+    );
+}
+
+const MEDALS = ["gold", "silver", "bronze"];
+
+function Winnings({ profile, isSelf }: { profile: UserDoc; isSelf: boolean }) {
+    const wins = profile.challengeWins;
+    const losses = profile.challengeLosses;
+    const played = wins + losses;
+    const rate = played ? Math.round((wins / played) * 100) : 0;
+    const rewards: Winning[] = [...profile.winnings].sort((a, b) => b.year - a.year || a.rank - b.rank);
+    const rewardPoints = rewards.reduce((s, w) => s + (w.points ?? 0), 0);
+    const best = rewards.length ? Math.min(...rewards.map(w => w.rank)) : null;
+
+    return (
+        <section className="card winnings-card">
+            <h2><Trophy size={18} /> Winnings</h2>
+
+            <div className="winnings-summary">
+                <div className="win-stat">
+                    <b>{rewards.length}</b>
+                    <span className="muted small">{rewards.length === 1 ? "Reward" : "Rewards"}</span>
+                </div>
+                <div className="win-stat">
+                    <b>{best ? `#${best}` : "—"}</b>
+                    <span className="muted small">Best finish</span>
+                </div>
+                <div className="win-stat">
+                    <b>{rewardPoints ? <Points value={rewardPoints} /> : "0"}</b>
+                    <span className="muted small">Points won</span>
+                </div>
+            </div>
+
+            <div className="duel-bar-wrap">
+                <div className="duel-bar-labels small">
+                    <span><Swords size={13} /> Duels</span>
+                    <span><b className="win-text">{wins}W</b> · <b className="loss-text">{losses}L</b>{played > 0 && <span className="muted"> · {rate}% won</span>}</span>
+                </div>
+                <div className="duel-bar" aria-hidden="true">
+                    {played > 0 ? <span style={{ width: `${rate}%` }} /> : null}
+                </div>
+            </div>
+
+            {rewards.length === 0 ? (
+                <p className="muted small winnings-empty">
+                    {isSelf ? "Finish a year in the top 50 of any leaderboard to win rewards." : "No rewards yet."}{" "}
+                    <Link to="/rewards">See rewards →</Link>
+                </p>
+            ) : (
+                <ul className="trophy-grid">
+                    {rewards.map((w, i) => (
+                        <li key={i} className={`trophy ${MEDALS[w.rank - 1] ?? ""}`}>
+                            <span className="trophy-rank">#{w.rank}</span>
+                            <div className="trophy-body">
+                                <b>{w.title}</b>
+                                <span className="muted small">{w.year} · {boardLabel(w.board)}</span>
+                            </div>
+                            {!!w.points && <span className="chip">+{w.points.toLocaleString()}</span>}
+                        </li>
+                    ))}
+                </ul>
+            )}
+        </section>
     );
 }
 
@@ -325,6 +510,7 @@ function EditProfile({ profile, isSelf, isAdmin, onClose, onSaved }: {
     };
 
     return (
+        <Portal>
         <div className="modal-backdrop" onClick={onClose}>
             <form className="modal card wide" onClick={e => e.stopPropagation()} onSubmit={save}>
                 <h2>Edit profile</h2>
@@ -384,5 +570,6 @@ function EditProfile({ profile, isSelf, isAdmin, onClose, onSaved }: {
                 </div>
             </form>
         </div>
+        </Portal>
     );
 }

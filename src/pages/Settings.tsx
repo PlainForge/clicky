@@ -1,7 +1,57 @@
 import { useSyncExternalStore } from "react";
-import { LogOut, Play, Settings as SettingsIcon, Volume2, VolumeX } from "lucide-react";
+import { ExternalLink, Globe, LogOut, Maximize2, Play, Settings as SettingsIcon, Volume2, VolumeX } from "lucide-react";
 import { authService } from "../lib/firebaseService";
 import { sound, SOUND_KINDS } from "../lib/sound";
+import { GAME_SIZE_MAX, gameSize, useGameSize, useGameSizeMin } from "../lib/gameSize";
+
+/** Shrink the play area (main game and arcade). Each side has a minimum. */
+function GameSizeSettings() {
+    const size = useGameSize();
+    // phones can't shrink as far as big screens
+    const min = useGameSizeMin();
+    const fill = (v: number) => `${((v - min) / (GAME_SIZE_MAX - min)) * 100}%`;
+    const slider = (key: "width" | "height", label: string) => (
+        <div className="settings-row">
+            <div className="settings-text"><b>{label}</b></div>
+            <div className="volume">
+                <input
+                    className="volume-slider"
+                    type="range"
+                    min={min}
+                    max={GAME_SIZE_MAX}
+                    step={5}
+                    value={size[key]}
+                    style={{ "--val": fill(size[key]) } as React.CSSProperties}
+                    onChange={e => gameSize.set({ [key]: Number(e.target.value) })}
+                    aria-label={`Play area ${label.toLowerCase()}`}
+                />
+                <span className="volume-value">{size[key]}%</span>
+            </div>
+        </div>
+    );
+    const changed = size.width !== GAME_SIZE_MAX || size.height !== GAME_SIZE_MAX;
+    return (
+        <section className="card settings-card">
+            <div className="settings-row settings-master">
+                <span className="settings-icon"><Maximize2 size={20} /></span>
+                <div className="settings-text">
+                    <b>Play area size</b>
+                    <span className="muted small">Make the game area smaller (down to {min}% on this screen; bigger screens can go smaller). Used in the game and the arcade.</span>
+                </div>
+            </div>
+            <div className="size-preview" aria-hidden>
+                <div className="size-preview-area" style={{ width: `${size.width}%`, height: `${size.height}%` }}>
+                    <span className="size-preview-dot" />
+                </div>
+            </div>
+            {slider("width", "Width")}
+            {slider("height", "Height")}
+            <div className="settings-footer">
+                <button className="btn ghost small" disabled={!changed} onClick={() => gameSize.reset()}>Full size</button>
+            </div>
+        </section>
+    );
+}
 
 function Toggle({ on, onChange, label, disabled }: { on: boolean; onChange: (v: boolean) => void; label: string; disabled?: boolean }) {
     return (
@@ -94,6 +144,7 @@ export default function Settings() {
                     <button className="btn ghost small" onClick={() => sound.reset()}>Reset to defaults</button>
                 </div>
             </section>
+            <GameSizeSettings />
             <p className="muted small center">Settings are saved on this device.</p>
 
             <section className="card settings-card">
@@ -104,6 +155,22 @@ export default function Settings() {
                     </div>
                     <button className="btn small" onClick={() => authService.logout()}><LogOut size={14} /> Log out</button>
                 </div>
+            </section>
+
+            <section className="card settings-card">
+                <a
+                    className="settings-row settings-link-row"
+                    href="https://plainforge.vercel.app"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                >
+                    <span className="settings-icon"><Globe size={20} /></span>
+                    <div className="settings-text">
+                        <b>PlainForge</b>
+                        <span className="muted small">Visit our website: plainforge.vercel.app</span>
+                    </div>
+                    <ExternalLink size={16} className="muted" />
+                </a>
             </section>
         </div>
     );

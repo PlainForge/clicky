@@ -4,7 +4,7 @@
  * Each kind of sound can be turned off on the Settings page; choices are saved in localStorage.
  */
 
-export type SoundKind = "hit" | "red" | "miss" | "streak" | "nav" | "shop";
+export type SoundKind = "hit" | "red" | "miss" | "streak" | "nav" | "shop" | "notify" | "rank";
 
 export interface SoundSettings {
     /** Master switch */
@@ -21,13 +21,15 @@ export const SOUND_KINDS: { kind: SoundKind; label: string; description: string 
     { kind: "streak", label: "Streaks", description: "A chime on streak milestones, and when you lose a streak." },
     { kind: "nav", label: "Page switching", description: "A whoosh when you switch tabs." },
     { kind: "shop", label: "Purchases", description: "A ding when you buy something in the shop." },
+    { kind: "notify", label: "Notifications", description: "A chime for friend requests, duels and pings." },
+    { kind: "rank", label: "Passing players", description: "A fanfare when you pass someone on the leaderboard." },
 ];
 
 const KEY = "clicky-sound-settings";
 const DEFAULTS: SoundSettings = {
     enabled: true,
     volume: 0.7,
-    kinds: { hit: true, red: true, miss: true, streak: true, nav: true, shop: true },
+    kinds: { hit: true, red: true, miss: true, streak: true, nav: true, shop: true, notify: true, rank: true },
 };
 
 function load(): SoundSettings {
@@ -151,11 +153,43 @@ export const sound = {
     purchase() {
         [1047, 1568].forEach((f, i) => tone("shop", f, { type: "sine", dur: 0.18, vol: 0.3, delay: i * 0.08 }));
     },
+    /** New notification: a soft two-note chime */
+    notify() {
+        tone("notify", 880, { type: "sine", dur: 0.16, vol: 0.32 });
+        tone("notify", 1320, { type: "sine", dur: 0.22, vol: 0.26, delay: 0.1 });
+    },
+    /** A friend pinged you: quick bouncy blips */
+    ping() {
+        [1175, 1568, 1175].forEach((f, i) => tone("notify", f, { type: "triangle", dur: 0.07, vol: 0.3, delay: i * 0.075 }));
+    },
+    /** Caught a golden dot: a sparkly arpeggio */
+    gold() {
+        [1047, 1319, 1568, 2093, 2637].forEach((f, i) => tone("hit", f, { type: "triangle", dur: 0.16, vol: 0.3, delay: i * 0.05 }));
+        tone("hit", 523, { type: "sine", dur: 0.4, vol: 0.2 });
+    },
+    /** A golden dot appeared */
+    goldAppear() {
+        [1568, 2093].forEach((f, i) => tone("streak", f, { type: "sine", dur: 0.12, vol: 0.18, delay: i * 0.08 }));
+    },
+    /** Passed someone on the leaderboard: a quick rising fanfare */
+    overtake() {
+        [659, 784, 988, 1319].forEach((f, i) => tone("rank", f, { type: "square", dur: 0.11, vol: 0.14, delay: i * 0.075 }));
+        tone("rank", 1319, { type: "triangle", dur: 0.45, vol: 0.28, delay: 0.3, slideTo: 1568 });
+        tone("rank", 659, { type: "sine", dur: 0.5, vol: 0.18, delay: 0.3 });
+    },
+    /** Mission completed / arcade won */
+    win() {
+        [523, 659, 784, 1047].forEach((f, i) => tone("streak", f, { type: "triangle", dur: 0.18, vol: 0.3, delay: i * 0.09 }));
+    },
+    /** Arcade lost */
+    lose() {
+        [392, 330, 262].forEach((f, i) => tone("streak", f, { type: "triangle", dur: 0.2, vol: 0.24, delay: i * 0.12 }));
+    },
     /** Play a sample of a kind (used by the Settings page). */
     preview(kind: SoundKind) {
         const map: Record<SoundKind, () => void> = {
             hit: () => sound.hit(5), red: sound.red, miss: sound.miss,
-            streak: sound.streak, nav: sound.nav, shop: sound.purchase,
+            streak: sound.streak, nav: sound.nav, shop: sound.purchase, notify: sound.notify, rank: sound.overtake,
         };
         map[kind]();
     },

@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router";
-import { POWERUPS, powerupMsLeft } from "../lib/shop";
+import { multiLeft, POWERUPS, powerupMsLeft } from "../lib/shop";
 import { formatDuration } from "../lib/format";
 import type { UserDoc } from "../lib/types";
 import PowerupIcon from "../components/PowerupIcon";
@@ -30,7 +30,7 @@ export default function PowerupBar({ user }: { user: UserDoc | null }) {
                     onPointerDown={e => e.stopPropagation()}
                 >
                     <PowerupIcon id={p.id} size={14} />
-                    <span>{p.id === "double" ? "2×" : p.name}</span>
+                    <span>{p.id === "double" ? "2×" : p.id === "multi" ? `+${multiLeft(user, now).length} dot${multiLeft(user, now).length > 1 ? "s" : ""}` : p.name}</span>
                     <b>{formatDuration(left)}</b>
                 </Link>
             ))}

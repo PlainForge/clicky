@@ -3,25 +3,20 @@ import { X } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useMain } from "../contexts/MainContext";
 import { challengeService, friendlyError } from "../lib/firebaseService";
+import { usePresence } from "../lib/presence";
 import type { UserDoc } from "../lib/types";
 import Avatar from "./Avatar";
+import Portal from "./Portal";
 
-const DURATIONS = [
-    { label: "1 minute", value: 1 },
-    { label: "5 minutes", value: 5 },
-    { label: "15 minutes", value: 15 },
-    { label: "1 hour", value: 60 },
-    { label: "6 hours", value: 360 },
-    { label: "1 day", value: 1440 },
-    { label: "3 days", value: 4320 },
-    { label: "1 week", value: 10080 },
-];
+/** Challenges are 5 minutes max (checked again in firestore.rules) */
+const DURATIONS = [1, 2, 3, 4, 5];
 
 export default function ChallengeModal({ opponent, onClose }: { opponent: UserDoc; onClose: () => void }) {
     const { userData } = useMain();
     const navigate = useNavigate();
     const [bet, setBet] = useState(0);
-    const [duration, setDuration] = useState(5);
+    const [duration, setDuration] = useState(3);
+    const isOnline = usePresence();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
 
@@ -44,6 +39,7 @@ export default function ChallengeModal({ opponent, onClose }: { opponent: UserDo
     };
 
     return (
+        <Portal>
         <div className="modal-backdrop" onClick={onClose}>
             <form className="modal card" onClick={e => e.stopPropagation()} onSubmit={submit}>
                 <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="Close"><X size={18} /></button>
@@ -51,18 +47,26 @@ export default function ChallengeModal({ opponent, onClose }: { opponent: UserDo
                 <div className="vs-row">
                     <Avatar url={userData.avatarUrl} icon={userData.avatarIcon} name={userData.displayName} border={userData.border} size={52} />
                     <span className="vs">VS</span>
-                    <Avatar url={opponent.avatarUrl} icon={opponent.avatarIcon} name={opponent.displayName} border={opponent.border} size={52} />
+                    <Avatar url={opponent.avatarUrl} icon={opponent.avatarIcon} name={opponent.displayName} border={opponent.border} size={52} online={isOnline(opponent.uid)} />
                 </div>
                 <p className="muted center">
-                    {opponent.displayName} must accept before the timer starts. Whoever earns more points before time runs out wins the pot.
+                    {opponent.displayName} must accept, and the timer only starts once you're <b>both online</b>.
+                    Whoever earns more points before time runs out wins the pot.
+                </p>
+                <p className={`center small ${isOnline(opponent.uid) ? "online-text" : "muted"}`}>
+                    {isOnline(opponent.uid) ? "● Online now" : "○ Offline. It'll start when they're back."}
                 </p>
 
-                <label className="field">
+                <div className="field">
                     <span>Duration</span>
-                    <select value={duration} onChange={e => setDuration(Number(e.target.value))}>
-                        {DURATIONS.map(d => <option key={d.value} value={d.value}>{d.label}</option>)}
-                    </select>
-                </label>
+                    <div className="segmented duration-pick">
+                        {DURATIONS.map(d => (
+                            <button type="button" key={d} className={duration === d ? "active" : ""} onClick={() => setDuration(d)}>
+                                {d} min
+                            </button>
+                        ))}
+                    </div>
+                </div>
 
                 <label className="field">
                     <span>Bet (max {maxBet.toLocaleString()})</span>
@@ -84,10 +88,13 @@ export default function ChallengeModal({ opponent, onClose }: { opponent: UserDo
                 </label>
 
                 {error && <p className="error">{error}</p>}
-                <button className="btn primary" disabled={busy}>
-                    {busy ? "Sending…" : `Send challenge${bet ? ` for ${bet.toLocaleString()} pts` : ""}`}
-                </button>
+                <div className="modal-buttons">
+                    <button className="btn primary" disabled={busy}>
+                        {busy ? "Sending…" : `Send challenge${bet ? ` for ${bet.toLocaleString()} pts` : ""}`}
+                    </button>
+                </div>
             </form>
         </div>
+        </Portal>
     );
 }

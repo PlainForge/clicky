@@ -5,6 +5,10 @@ export interface Winning {
     year: number;
     rank: number;
     title: string;
+    /** Which leaderboard it was won on (older rewards: points) */
+    board?: string;
+    /** Points paid out with this reward */
+    points?: number;
 }
 
 export interface UserDoc {
@@ -26,6 +30,24 @@ export interface UserDoc {
     challengeLosses: number;
     /** Times the player hit 1B points and reset (like Call of Duty prestige) */
     prestige: number;
+    /** Longest run of white-dot hits without a miss or red dot */
+    bestStreak: number;
+    /** Current streak as last saved (so it survives a reload) */
+    curStreak: number;
+    /** Hit rate in basis points (0–10000), only set once a player has 100+ clicks */
+    accuracy: number;
+    /** Golden dots caught */
+    goldHits: number;
+    /** When the last golden dot was caught (ms, 0 = never). Golden dots appear at most once a minute. */
+    lastGoldAt: number;
+    /** Arcade challenges won */
+    arcadeWins: number;
+    /** The latest arcade run (an unfinished one is closed as lost before the next starts) */
+    lastArcade: string;
+    /** Friends whose stats this player follows on the game page */
+    following: string[];
+    /** Set in the console (users can never set it themselves) */
+    isAdmin: boolean;
     /** Shop borders this player bought */
     ownedBorders: string[];
     /** Shop cosmetics this player bought (cursor/dot/red/bg items) */
@@ -63,7 +85,13 @@ export interface LeaderboardEntry {
     border: string;
 }
 
-export type ChallengeStatus = "pending" | "active" | "declined" | "cancelled" | "finished";
+/**
+ * pending  -> sent, waiting for the opponent
+ * ready    -> accepted (both bets held), waiting until both players are online
+ * active   -> timer running
+ * finished / declined / cancelled / aborted (ready, but never started: both refunded)
+ */
+export type ChallengeStatus = "pending" | "ready" | "active" | "declined" | "cancelled" | "aborted" | "finished";
 
 export interface Challenge {
     id: string;
@@ -82,6 +110,52 @@ export interface Challenge {
     winner: string | null;
 }
 
+export type FriendStatus = "pending" | "accepted" | "declined";
+
+/** friendships/{a_b} — one doc per pair of players (ids sorted). */
+export interface Friendship {
+    id: string;
+    members: string[];
+    from: string;
+    to: string;
+    fromName: string;
+    toName: string;
+    status: FriendStatus;
+    createdAt: Timestamp | null;
+    respondedAt: Timestamp | null;
+}
+
+/** pings/{from_to} — the latest ping from one friend to another. */
+export interface Ping {
+    id: string;
+    from: string;
+    to: string;
+    fromName: string;
+    count: number;
+    windowStart: Timestamp | null;
+    lastAt: Timestamp | null;
+}
+
+export type ArcadeStatus = "playing" | "won" | "lost";
+
+/** arcadeRuns/{id} — one solo arcade challenge with its bet. */
+export interface ArcadeRun {
+    id: string;
+    uid: string;
+    game: string;
+    bet: number;
+    status: ArcadeStatus;
+    startAt: Timestamp | null;
+    endAt: Timestamp | null;
+    hits: number;
+}
+
+/** missionProgress/{uid} — progress on this day's and week's missions (claims are separate). */
+export interface MissionProgressDoc {
+    progress: Record<string, number>;
+    claimed: string[];
+}
+
 export interface RewardTier {
     fromRank: number;
     toRank: number;
@@ -89,9 +163,13 @@ export interface RewardTier {
     description: string;
 }
 
+export type RewardBoard = "points" | "streak" | "wins" | "accuracy" | "prestige";
+
 export interface RewardsDoc {
-    tiers: RewardTier[];
-    grantedAt: Timestamp | null;
+    /** Custom prizes per leaderboard */
+    boards: Record<RewardBoard, RewardTier[]>;
+    /** When each leaderboard's rewards were paid out */
+    granted: Partial<Record<RewardBoard, Timestamp>>;
 }
 
 /** Fill defaults for fields that older user documents may not have. */
@@ -112,6 +190,15 @@ export function normalizeUser(uid: string, d: Record<string, unknown>): UserDoc 
         challengeWins: typeof d.challengeWins === "number" ? d.challengeWins : 0,
         challengeLosses: typeof d.challengeLosses === "number" ? d.challengeLosses : 0,
         prestige: typeof d.prestige === "number" ? d.prestige : 0,
+        bestStreak: typeof d.bestStreak === "number" ? d.bestStreak : 0,
+        accuracy: typeof d.accuracy === "number" ? d.accuracy : 0,
+        goldHits: typeof d.goldHits === "number" ? d.goldHits : 0,
+        lastGoldAt: d.lastGoldAt && typeof (d.lastGoldAt as Timestamp).toMillis === "function" ? (d.lastGoldAt as Timestamp).toMillis() : 0,
+        arcadeWins: typeof d.arcadeWins === "number" ? d.arcadeWins : 0,
+        lastArcade: typeof d.lastArcade === "string" ? d.lastArcade : "",
+        following: Array.isArray(d.following) ? (d.following as string[]).filter(x => typeof x === "string") : [],
+        isAdmin: d.isAdmin === true,
+        curStreak: typeof d.curStreak === "number" ? d.curStreak : 0,
         ownedBorders: Array.isArray(d.ownedBorders) ? (d.ownedBorders as string[]) : [],
         ownedItems: Array.isArray(d.ownedItems) ? (d.ownedItems as string[]) : [],
         equipped: normalizeEquipped(d.equipped),

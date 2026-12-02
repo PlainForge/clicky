@@ -4,6 +4,7 @@ import type { DotDesign, DotPattern, DotShadow } from "../lib/cosmetics";
 import type { UserCustom } from "../lib/types";
 import { cosmeticService, friendlyError } from "../lib/firebaseService";
 import DotSkin from "./DotSkin";
+import Portal from "./Portal";
 
 const PATTERNS: { id: DotPattern; label: string }[] = [
     { id: "solid", label: "Solid" },
@@ -51,6 +52,7 @@ export default function DotDesigner({ uid, slot, custom, onClose, onSaved }: Pro
     };
 
     return (
+        <Portal>
         <div className="modal-backdrop" onClick={onClose}>
             <div className="modal card wide designer" onClick={e => e.stopPropagation()}>
                 <button type="button" className="icon-btn modal-close" onClick={onClose} aria-label="Close"><X size={18} /></button>
@@ -131,5 +133,6 @@ export default function DotDesigner({ uid, slot, custom, onClose, onSaved }: Pro
                 </div>
             </div>
         </div>
+        </Portal>
     );
 }

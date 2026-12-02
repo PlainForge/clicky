@@ -11,6 +11,14 @@ rules_version = '2';
 //    can only be paid back out according to the challenge result.
 //  - Admins are users with a document at /admins/{uid}, or with isAdmin: true on
 //    their user doc (set either in the console).
+//  - Presence (presence/{uid}) is a heartbeat; a challenge can only start while
+//    both players were seen online in the last 90 seconds.
+//  - Friendships are one doc per pair; pings between friends are rate-limited.
+//  - Golden dots: at most one per write and one a minute, worth up to 1,000 points.
+//  - Missions pay a fixed reward per slot, once each (a claim doc per mission), only
+//    in the current day / week.
+//  - Arcade runs hold the bet in escrow; one run at a time, and a win can only be
+//    paid within the game's time window.
 
 service cloud.firestore {
   match /databases/{database}/documents {
@@ -26,6 +34,59 @@ service cloud.firestore {
     function challengePath(cid) { return /databases/$(database)/documents/challenges/$(cid); }
     function changed() { return request.resource.data.diff(resource.data).affectedKeys(); }
     function num(data, key) { return data.get(key, 0); }
+    function presencePath(uid) { return /databases/$(database)/documents/presence/$(uid); }
+    function friendPath(a, b) { return /databases/$(database)/documents/friendships/$(a < b ? a + '_' + b : b + '_' + a); }
+
+    // Seen online in the last 90s — keep in step with src/lib/presence.ts
+    function isOnline(uid) {
+      let p = get(presencePath(uid)).data;
+      return p.online == true && p.lastSeen > request.time - duration.value(90, 's');
+    }
+    function areFriends(a, b) {
+      return exists(friendPath(a, b)) && get(friendPath(a, b)).data.status == 'accepted';
+    }
+    // Accuracy in basis points, only once a player has 100+ clicks — keep in sync with accuracyBp()
+    function accuracyOf(d) {
+      return num(d, 'totalClicks') >= 100 ? int(num(d, 'hitClicks') * 10000 / num(d, 'totalClicks')) : 0;
+    }
+
+    // Streak point multiplier — keep in sync with src/lib/streak.ts
+    function streakMult(s) {
+      return s >= 500 ? 5 : (s >= 100 ? 4 : (s >= 50 ? 3 : (s >= 10 ? 2 : 1)));
+    }
+
+    // Mission rewards per slot — keep in sync with src/lib/missions.ts
+    function missionReward(m) {
+      return m.matches('^d[0-9]+-0$') ? 100
+        : (m.matches('^d[0-9]+-1$') ? 250
+        : (m.matches('^d[0-9]+-2$') ? 500
+        : (m.matches('^w[0-9]+-0$') ? 1000
+        : (m.matches('^w[0-9]+-1$') ? 2500
+        : (m.matches('^w[0-9]+-2$') ? 5000 : -1)))));
+    }
+    // d<days since 1970> / w<weeks since the Monday before 1970>, by New York time
+    // (missions reset at 12 AM Eastern). Rules have no time zones, so accept the day
+    // by both EST (UTC-5) and EDT (UTC-4).
+    function currentMission(m) {
+      let t = request.time.toMillis();
+      let est = int((t - 18000000) / 86400000);
+      let edt = int((t - 14400000) / 86400000);
+      let p = m.split('-')[0];
+      return p in ['d' + string(est), 'd' + string(edt),
+                   'w' + string(int((est + 3) / 7)), 'w' + string(int((edt + 3) / 7))];
+    }
+
+    // Arcade games — keep in sync with src/lib/arcade.ts
+    function arcadeGames() {
+      return {
+        'rush': { 'mult': 2, 'seconds': 30, 'target': 10 },
+        'frenzy': { 'mult': 3, 'seconds': 30, 'target': 15 },
+        'chaos': { 'mult': 4, 'seconds': 30, 'target': 20 },
+        'nightmare': { 'mult': 6, 'seconds': 30, 'target': 20 }
+      };
+    }
+    function arcadePath(rid) { return /databases/$(database)/documents/arcadeRuns/$(rid); }
+    function claimPath(cid) { return /databases/$(database)/documents/missionClaims/$(cid); }
 
     // Shop prices — keep in sync with src/lib/borders.ts and src/lib/shop.ts
     function shopBorders() {
@@ -55,7 +116,9 @@ service cloud.firestore {
       };
     }
     function powerupPrices() {
-      return { 'shield': 80, 'slow': 120, 'big': 120, 'double': 300 };
+      // multi1..multi4: each "Extra dot" purchase uses its own slot (max 5 white dots)
+      return { 'shield': 80, 'slow': 120, 'big': 120, 'double': 300,
+               'multi1': 200, 'multi2': 200, 'multi3': 200, 'multi4': 200 };
     }
 
     // ---------------------------------------------------------------- admins
@@ -85,7 +148,8 @@ service cloud.firestore {
 
       allow update: if (signedIn() && request.auth.uid == uid
                           && (profileUpdate() || playUpdate() || txUpdate(uid) || prestigeUpdate()
-                              || borderPurchase() || powerupPurchase() || itemPurchase() || cosmeticUpdate() || iconUpdate()))
+                              || borderPurchase() || powerupPurchase() || itemPurchase() || cosmeticUpdate() || iconUpdate()
+                              || followUpdate() || missionClaim() || arcadeStart() || arcadePayout()))
                     || isAdmin();
 
       allow delete: if isAdmin();
@@ -108,6 +172,14 @@ service cloud.firestore {
           && validProfile(request.resource.data);
       }
 
+      // Follow up to 5 friends' stats on the game page
+      function followUpdate() {
+        let f = request.resource.data.following;
+        return changed().hasOnly(['following'])
+          && f is list && f.size() <= 5
+          && !(request.auth.uid in f);
+      }
+
       // Changing to a new profile icon costs 10 points.
       function iconUpdate() {
         let n = request.resource.data;
@@ -128,19 +200,82 @@ service cloud.firestore {
         let hits = num(n, 'hitClicks') - num(o, 'hitClicks');
         let clicks = num(n, 'totalClicks') - num(o, 'totalClicks');
         let reds = num(n, 'redHits') - num(o, 'redHits');
+        let golds = num(n, 'goldHits') - num(o, 'goldHits');
         // 2x power-up (15s grace because clicks are saved in batches)
         let dbl = o.get('powerups', {}).get('double', null);
         let mult = (dbl != null && dbl.start + duration.value(dbl.seconds + 15, 's') > request.time) ? 2 : 1;
-        return changed().hasOnly(['points', 'score', 'hitClicks', 'totalClicks', 'redHits', 'lastPlayAt'])
+        // Streaks: a run can only grow by the hits in this write, and resets on a miss/red dot
+        let misses = clicks - hits - reds;
+        let maxRun = num(o, 'curStreak') + hits;
+        return changed().hasOnly(['points', 'score', 'hitClicks', 'totalClicks', 'redHits', 'lastPlayAt', 'curStreak', 'bestStreak', 'accuracy', 'goldHits', 'lastGoldAt'])
+          // golden dots (counted in hits too): one per write, a minute apart
+          && golds >= 0 && golds <= 1 && golds <= hits
+          && (golds == 0
+              ? !('lastGoldAt' in changed())
+              : (n.lastGoldAt == request.time
+                 && request.time > o.get('lastGoldAt', timestamp.value(0)) + duration.value(60, 's')))
+          // accuracy leaderboard value must match the new click totals
+          && n.get('accuracy', 0) == accuracyOf(n)
+          && (!('curStreak' in changed()) || (n.curStreak is int && n.curStreak >= 0
+                && n.curStreak <= ((misses == 0 && reds == 0) ? maxRun : hits)))
+          && (!('bestStreak' in changed()) || (n.bestStreak is int
+                && n.bestStreak > num(o, 'bestStreak') && n.bestStreak <= maxRun))
           && n.lastPlayAt == request.time
           && request.time > o.get('lastPlayAt', timestamp.value(0)) + duration.value(2, 's')
           && hits >= 0 && hits <= 60
           && reds >= 0 && reds <= 20
           && clicks >= hits + reds && clicks <= 200
           // each white dot is worth 1-5, each red dot costs up to 5
-          && pts <= hits * 5 * mult
-          && pts >= hits - reds * 5
+          // streak bonus can't exceed what the saved streak + these hits could reach
+          // a golden dot is worth up to 1,000 (no multipliers)
+          && pts <= (hits - golds) * 5 * mult * streakMult(maxRun) + golds * 1000
+          // red dots cost up to 64 each (doubling penalty); runs of misses cost at most 1 point per miss.
+          // Points may go negative.
+          && pts >= hits - reds * 64 - misses
           && num(n, 'score') - num(o, 'score') == pts;
+      }
+
+      // Collect a mission reward: the claim doc (once per mission) is created in the same batch.
+      function missionClaim() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let m = n.lastMission;
+        let cid = request.auth.uid + '_' + m;
+        return changed().hasOnly(['points', 'lastMission'])
+          && m is string && missionReward(m) > 0
+          && !exists(claimPath(cid)) && existsAfter(claimPath(cid))
+          && num(n, 'points') - num(o, 'points') == missionReward(m);
+      }
+
+      // Start an arcade run: the bet leaves the balance. The previous run must be over.
+      function arcadeStart() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let rid = n.lastArcade;
+        let prev = o.get('lastArcade', '');
+        let run = getAfter(arcadePath(rid)).data;
+        return changed().hasOnly(['points', 'lastArcade'])
+          && rid is string && rid != prev
+          && !exists(arcadePath(rid))
+          && run.uid == request.auth.uid && run.status == 'playing'
+          && num(n, 'points') - num(o, 'points') == -run.bet
+          && num(n, 'points') >= 0
+          && (prev == '' || !exists(arcadePath(prev)) || getAfter(arcadePath(prev)).data.status != 'playing');
+      }
+
+      // Arcade win: bet x the game multiplier, while the run flips playing -> won.
+      function arcadePayout() {
+        let n = request.resource.data;
+        let o = resource.data;
+        let rid = o.get('lastArcade', '');
+        let before = get(arcadePath(rid)).data;
+        let after = getAfter(arcadePath(rid)).data;
+        return changed().hasOnly(['points', 'lastArcade', 'arcadeWins'])
+          && n.lastArcade == rid
+          && before.uid == request.auth.uid
+          && before.status == 'playing' && after.status == 'won'
+          && num(n, 'points') - num(o, 'points') == before.bet * arcadeGames()[before.game].mult
+          && num(n, 'arcadeWins') == num(o, 'arcadeWins') + 1;
       }
 
       // Reaching 1B points: points drop by exactly 1B and prestige goes up by 1.
@@ -250,14 +385,15 @@ service cloud.firestore {
       }
 
       function existingTx(uid, before, after, delta) {
-        return (before.status == 'pending' && after.status == 'active' && before.to == uid && delta == -before.bet)
+        return (before.status == 'pending' && after.status == 'ready' && before.to == uid && delta == -before.bet)
           || (before.claimed[uid] == false && after.claimed[uid] == true && delta == payout(after, uid));
       }
 
       function payout(c, uid) {
         return c.status == 'finished'
           ? (c.winner == uid ? c.bet * 2 : (c.winner == 'tie' ? c.bet : 0))
-          : ((c.status == 'declined' || c.status == 'cancelled') && c.from == uid ? c.bet : 0);
+          : (c.status == 'aborted' ? c.bet
+            : ((c.status == 'declined' || c.status == 'cancelled') && c.from == uid ? c.bet : 0));
       }
     }
 
@@ -300,7 +436,7 @@ service cloud.firestore {
     // ---------------------------------------------------------------- admin leaderboards
     // Same shape and checks as the player boards, but only admins can be on them.
     match /adminLeaderboards/{period}/entries/{uid} {
-      allow read: if signedIn();
+      allow read: if isAdmin();
       allow create, update: if isAdmin()
         && ((request.auth.uid == uid && validPeriod(period) && validEntry(uid)) || request.auth.uid != uid);
       allow delete: if isAdmin();
@@ -325,6 +461,46 @@ service cloud.firestore {
       }
     }
 
+    // ---------------------------------------------------------------- streak leaderboards
+    // streakBoards/{period}/entries/{uid} { best } — longest streak per period (players).
+    // adminStreakBoards — the same for admins.
+    function currentPeriod(p) {
+      let t = request.time;
+      let y = string(t.year());
+      let m = string(t.month());
+      let d = string(t.day());
+      return p == 'all' || p == 'y' + y || p == 'm' + y + '-' + m || p == 'd' + y + '-' + m + '-' + d;
+    }
+
+    // A new best can't be longer than the saved streak plus the hits in this same write.
+    function validStreak(uid) {
+      let n = request.resource.data;
+      let oldBest = resource == null ? 0 : resource.data.get('best', 0);
+      let ua = getAfter(userPath(uid)).data;
+      let ub = get(userPath(uid)).data;
+      return n.keys().hasOnly(['best', 'displayName', 'avatarUrl', 'avatarIcon', 'border', 'updatedAt'])
+        && n.best is int && n.best > oldBest
+        && n.best <= num(ub, 'curStreak') + (num(ua, 'hitClicks') - num(ub, 'hitClicks'))
+        && ua.lastPlayAt == request.time
+        && n.updatedAt == request.time
+        && n.displayName is string && n.displayName.size() <= 30;
+    }
+
+    match /streakBoards/{period}/entries/{uid} {
+      allow read: if signedIn();
+      allow create, update: if (signedIn() && request.auth.uid == uid
+                                  && currentPeriod(period) && validStreak(uid) && !isAdmin())
+                               || (isAdmin() && request.auth.uid != uid);
+      allow delete: if isAdmin();
+    }
+
+    match /adminStreakBoards/{period}/entries/{uid} {
+      allow read: if isAdmin();
+      allow create, update: if isAdmin()
+        && ((request.auth.uid == uid && currentPeriod(period) && validStreak(uid)) || request.auth.uid != uid);
+      allow delete: if isAdmin();
+    }
+
     // ---------------------------------------------------------------- rewards
     match /rewards/{year} {
       allow read: if signedIn();
@@ -333,12 +509,15 @@ service cloud.firestore {
 
     // ---------------------------------------------------------------- challenges
     match /challenges/{cid} {
-      allow read: if signedIn() && (request.auth.uid in resource.data.participants || isAdmin());
+      // anyone signed in can see challenges (challenge history on profiles)
+      allow read: if signedIn();
 
       allow create: if signedIn() && validNewChallenge(cid);
 
       allow update: if signedIn() && request.auth.uid in resource.data.participants && (
            acceptChallenge(cid)
+        || startChallenge()
+        || abortChallenge()
         || declineChallenge()
         || cancelChallenge()
         || scoreChallenge()
@@ -369,7 +548,7 @@ service cloud.firestore {
           && c.toName is string && c.toName.size() <= 30
           && c.bet is int && c.bet >= 0
           && betOk(c.bet, me) && betOk(c.bet, c.to)
-          && c.durationMinutes is int && c.durationMinutes >= 1 && c.durationMinutes <= 10080
+          && c.durationMinutes is int && c.durationMinutes >= 1 && c.durationMinutes <= 5
           && c.status == 'pending'
           && c.createdAt == request.time
           && c.startAt == null
@@ -380,16 +559,31 @@ service cloud.firestore {
           && getAfter(userPath(me)).data.lastTx == cid;
       }
 
+      // Accepting holds the bet; the timer starts later, once both players are online.
       function acceptChallenge(cid) {
         let me = request.auth.uid;
         return resource.data.status == 'pending'
           && resource.data.to == me
-          && changed().hasOnly(['status', 'startAt'])
-          && request.resource.data.status == 'active'
-          && request.resource.data.startAt == request.time
+          && changed().hasOnly(['status'])
+          && request.resource.data.status == 'ready'
           && betOk(resource.data.bet, me)
           // the opponent's bet must be escrowed in the same batch
           && getAfter(userPath(me)).data.lastTx == cid;
+      }
+
+      function startChallenge() {
+        return resource.data.status == 'ready'
+          && changed().hasOnly(['status', 'startAt'])
+          && request.resource.data.status == 'active'
+          && request.resource.data.startAt == request.time
+          && isOnline(resource.data.from) && isOnline(resource.data.to);
+      }
+
+      // Either player can call off an accepted challenge that never started (both are refunded).
+      function abortChallenge() {
+        return resource.data.status == 'ready'
+          && changed().hasOnly(['status'])
+          && request.resource.data.status == 'aborted';
       }
 
       function declineChallenge() {
@@ -435,12 +629,178 @@ service cloud.firestore {
       // Flip your own claimed flag; the payout itself is checked in the users rules.
       function claimChallenge(cid) {
         let me = request.auth.uid;
-        return resource.data.status in ['finished', 'declined', 'cancelled']
+        return resource.data.status in ['finished', 'declined', 'cancelled', 'aborted']
           && changed().hasOnly(['claimed'])
           && request.resource.data.claimed.diff(resource.data.claimed).affectedKeys().hasOnly([me])
           && resource.data.claimed[me] == false
           && request.resource.data.claimed[me] == true
           && getAfter(userPath(me)).data.lastTx == cid;
+      }
+    }
+    // ---------------------------------------------------------------- missions
+    // missionProgress/{uid} — the player's own progress (display only; rewards are capped by the rules below)
+    match /missionProgress/{uid} {
+      allow read: if signedIn() && request.auth.uid == uid;
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['progress', 'claimed', 'updatedAt'])
+        && request.resource.data.progress is map && request.resource.data.progress.size() <= 20
+        && request.resource.data.claimed is list && request.resource.data.claimed.size() <= 20
+        && request.resource.data.updatedAt == request.time;
+    }
+
+    // missionClaims/{uid}_{missionId} — one per mission, ever. Created with the reward payout.
+    match /missionClaims/{cid} {
+      allow read: if signedIn() && cid.matches('^' + request.auth.uid + '_.*');
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'mission', 'reward', 'at'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.mission is string
+        && cid == request.auth.uid + '_' + request.resource.data.mission
+        && currentMission(request.resource.data.mission)
+        && request.resource.data.reward == missionReward(request.resource.data.mission)
+        && request.resource.data.at == request.time
+        && getAfter(userPath(request.auth.uid)).data.lastMission == request.resource.data.mission;
+    }
+
+    // ---------------------------------------------------------------- arcade
+    // arcadeRuns/{rid} { uid, game, bet, status: playing | won | lost, startAt, endAt, hits }
+    match /arcadeRuns/{rid} {
+      allow read: if signedIn() && resource.data.uid == request.auth.uid;
+
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid', 'game', 'bet', 'status', 'startAt', 'endAt', 'hits'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.game in arcadeGames()
+        && request.resource.data.bet is int && request.resource.data.bet >= 10 && request.resource.data.bet <= 5000
+        && request.resource.data.status == 'playing'
+        && request.resource.data.startAt == request.time
+        && request.resource.data.endAt == null
+        && request.resource.data.hits == 0
+        // the bet is paid in the same batch
+        && getAfter(userPath(request.auth.uid)).data.lastArcade == rid;
+
+      // Give up / lose at any time. Win: enough hits, not faster than humanly possible
+      // (3s countdown + 5 taps a second), and before the timer (+ countdown + 20s grace) ran out.
+      allow update: if signedIn()
+        && resource.data.uid == request.auth.uid
+        && resource.data.status == 'playing'
+        && changed().hasOnly(['status', 'endAt', 'hits'])
+        && request.resource.data.endAt == request.time
+        && request.resource.data.hits is int && request.resource.data.hits >= 0
+        && (request.resource.data.status == 'lost' || (request.resource.data.status == 'won' && arcadeWinOk()));
+
+      allow delete: if isAdmin();
+
+      function arcadeWinOk() {
+        let g = arcadeGames()[resource.data.game];
+        let start = resource.data.startAt;
+        return request.resource.data.hits >= g.target
+          && request.time >= start + duration.value(3 + int(g.target / 5), 's')
+          && request.time <= start + duration.value(g.seconds + 23, 's')
+          && num(getAfter(userPath(request.auth.uid)).data, 'points') - num(get(userPath(request.auth.uid)).data, 'points')
+               == resource.data.bet * g.mult;
+      }
+    }
+
+    // ---------------------------------------------------------------- presence
+    // presence/{uid} { online, lastSeen } — heartbeat every ~30s from each signed-in tab.
+    match /presence/{uid} {
+      allow read: if signedIn();
+      allow write: if signedIn() && request.auth.uid == uid
+        && request.resource.data.keys().hasOnly(['online', 'lastSeen'])
+        && request.resource.data.online is bool
+        && request.resource.data.lastSeen == request.time;
+    }
+
+    // ---------------------------------------------------------------- friends
+    // friendships/{a_b} (ids sorted): { members, from, to, fromName, toName, status, createdAt, respondedAt }
+    match /friendships/{fid} {
+      allow read: if signedIn();
+      allow create: if signedIn() && newFriendRequest(fid);
+      allow update: if signedIn() && request.auth.uid in resource.data.members
+        && (respondFriend() || askAgain());
+      // unfriend / cancel a request
+      allow delete: if signedIn() && request.auth.uid in resource.data.members;
+
+      function namesOk(f) {
+        return f.fromName is string && f.fromName.size() <= 30 && f.toName is string && f.toName.size() <= 30;
+      }
+
+      function newFriendRequest(fid) {
+        let f = request.resource.data;
+        let me = request.auth.uid;
+        return f.keys().hasOnly(['members', 'from', 'to', 'fromName', 'toName', 'status', 'createdAt', 'respondedAt'])
+          && f.from == me
+          && f.to is string && f.to != me
+          && exists(userPath(f.to))
+          && f.members is list && f.members.size() == 2
+          && f.members[0] < f.members[1]
+          && me in f.members && f.to in f.members
+          && fid == f.members[0] + '_' + f.members[1]
+          && f.status == 'pending'
+          && f.createdAt == request.time
+          && f.respondedAt == null
+          && namesOk(f);
+      }
+
+      function respondFriend() {
+        return resource.data.status == 'pending'
+          && resource.data.to == request.auth.uid
+          && changed().hasOnly(['status', 'respondedAt'])
+          && request.resource.data.status in ['accepted', 'declined']
+          && request.resource.data.respondedAt == request.time;
+      }
+
+      // After a decline: either player can send a new request (the one who was declined waits an hour).
+      function askAgain() {
+        let f = request.resource.data;
+        let me = request.auth.uid;
+        return resource.data.status == 'declined'
+          && changed().hasOnly(['from', 'to', 'fromName', 'toName', 'status', 'createdAt', 'respondedAt'])
+          && f.from == me && f.to in resource.data.members && f.to != me
+          && f.status == 'pending'
+          && f.createdAt == request.time
+          && f.respondedAt == null
+          && (resource.data.from != me || request.time > resource.data.respondedAt + duration.value(1, 'h'))
+          && namesOk(f);
+      }
+    }
+
+    // ---------------------------------------------------------------- pings
+    // pings/{from_to} { from, to, fromName, count, windowStart, lastAt }
+    // Friends only. Up to 5 pings a minute (2s apart); hitting 5 means a 5 minute timeout.
+    match /pings/{pid} {
+      allow get: if signedIn() && request.auth.uid in pid.split('_');
+      allow list: if signedIn() && resource.data.to == request.auth.uid;
+
+      allow create: if signedIn() && validPing(pid)
+        && request.resource.data.count == 1
+        && request.resource.data.windowStart == request.time;
+
+      allow update: if signedIn() && validPing(pid)
+        && request.time > resource.data.lastAt + duration.value(2, 's')
+        && (
+          // same minute: one more, up to 5
+          (request.time < resource.data.windowStart + duration.value(60, 's')
+            && resource.data.count < 5
+            && request.resource.data.count == resource.data.count + 1
+            && request.resource.data.windowStart == resource.data.windowStart)
+          // new minute (after a 5 minute timeout if the last minute hit the limit)
+          || (request.time >= resource.data.windowStart + duration.value(resource.data.count >= 5 ? 300 : 60, 's')
+            && request.resource.data.count == 1
+            && request.resource.data.windowStart == request.time)
+        );
+
+      function validPing(pid) {
+        let p = request.resource.data;
+        let me = request.auth.uid;
+        return p.keys().hasOnly(['from', 'to', 'fromName', 'count', 'windowStart', 'lastAt'])
+          && p.from == me
+          && p.to is string && p.to != me
+          && pid == me + '_' + p.to
+          && p.fromName is string && p.fromName.size() <= 30
+          && p.lastAt == request.time
+          && areFriends(me, p.to);
       }
     }
   }

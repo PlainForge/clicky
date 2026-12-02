@@ -7,10 +7,12 @@ interface Props {
     name?: string;
     border?: string;
     size?: number;
+    /** Show a green "online" dot */
+    online?: boolean;
 }
 
 /** Profile picture: uploaded photo, else chosen icon, else initials. */
-export default function Avatar({ url, icon, name = "?", border = "none", size = 40 }: Props) {
+export default function Avatar({ url, icon, name = "?", border = "none", size = 40, online = false }: Props) {
     const initials = name.trim().split(/\s+/).map(s => s[0]).slice(0, 2).join("").toUpperCase() || "?";
     const ic = !url ? parseAvatarIcon(icon) : null;
     const Icon = ic ? AVATAR_ICONS[ic.icon] : null;
@@ -28,6 +30,7 @@ export default function Avatar({ url, icon, name = "?", border = "none", size = 
             ) : (
                 <span className="avatar-initials">{initials}</span>
             )}
+            {online && <span className="online-dot" style={{ width: Math.max(9, size * 0.24), height: Math.max(9, size * 0.24) }} title="Online" aria-label="Online" />}
         </span>
     );
 }

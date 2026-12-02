@@ -8,6 +8,7 @@ import Avatar from "../components/Avatar";
 import Loading from "../components/Loading";
 import Points from "../components/Points";
 import ChallengeModal from "../components/ChallengeModal";
+import { usePresence } from "../lib/presence";
 
 export default function Search() {
     const { userData } = useMain();
@@ -15,6 +16,7 @@ export default function Search() {
     const [text, setText] = useState("");
     const [result, setResult] = useState<{ q: string; list: UserDoc[] } | null>(null);
     const [target, setTarget] = useState<UserDoc | null>(null);
+    const isOnline = usePresence();
 
     const q = text.trim();
 
@@ -53,10 +55,13 @@ export default function Search() {
                 <ul className="user-list">
                     {list.map(u => (
                         <li key={u.uid} className="user-row" onClick={() => navigate(`/u/${u.uid}`)}>
-                            <Avatar url={u.avatarUrl} icon={u.avatarIcon} name={u.displayName} border={u.border} size={44} />
+                            <Avatar url={u.avatarUrl} icon={u.avatarIcon} name={u.displayName} border={u.border} size={44} online={isOnline(u.uid)} />
                             <div className="user-row-info">
                                 <span className="board-name">{u.displayName}{u.uid === userData?.uid && <span className="muted"> (you)</span>}</span>
-                                <span className="muted small"><Points value={u.points} suffix=" pts" /></span>
+                                <span className="muted small">
+                                    <Points value={u.points} suffix=" pts" />
+                                    {isOnline(u.uid) && <span className="online-text"> · online</span>}
+                                </span>
                             </div>
                             {u.uid !== userData?.uid && (
                                 <button

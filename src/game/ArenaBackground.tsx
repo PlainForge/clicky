@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { memo, useEffect, useRef } from "react";
 
 interface Props {
     /** Equipped background id, e.g. "bg:spotlight" */
@@ -11,7 +11,7 @@ interface Props {
 }
 
 /** Background layer for the play area. Sits behind the dots and never takes clicks. */
-export default function ArenaBackground({ id, uploadUrl, trackRef, preview = false }: Props) {
+function ArenaBackground({ id, uploadUrl, trackRef, preview = false }: Props) {
     const name = id.split(":")[1] ?? "default";
     const layerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -73,6 +73,8 @@ export default function ArenaBackground({ id, uploadUrl, trackRef, preview = fal
             const dt = Math.min(0.05, (now - last) / 1000);
             last = now;
             ctx.clearRect(0, 0, w, h);
+            ctx.fillStyle = "rgba(255,255,255,0.55)";
+            ctx.beginPath();
             const p = pointer.current;
             for (const q of ps) {
                 if (p.inside) {
@@ -91,11 +93,10 @@ export default function ArenaBackground({ id, uploadUrl, trackRef, preview = fal
                 q.x += q.vx * dt; q.y += q.vy * dt;
                 if (q.x < 0) q.x += w; if (q.x > w) q.x -= w;
                 if (q.y < 0) q.y += h; if (q.y > h) q.y -= h;
-                ctx.beginPath();
+                ctx.moveTo(q.x + q.r, q.y);
                 ctx.arc(q.x, q.y, q.r, 0, Math.PI * 2);
-                ctx.fillStyle = "rgba(255,255,255,0.55)";
-                ctx.fill();
             }
+            ctx.fill();
             raf = requestAnimationFrame(tick);
         };
         raf = requestAnimationFrame(tick);
@@ -121,3 +122,6 @@ export default function ArenaBackground({ id, uploadUrl, trackRef, preview = fal
         </div>
     );
 }
+
+/** Memoized: the play area re-renders on every hit, the background doesn't need to. */
+export default memo(ArenaBackground);

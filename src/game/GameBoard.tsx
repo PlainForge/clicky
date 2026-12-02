@@ -1,22 +1,36 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Volume2, VolumeX } from "lucide-react";
 import { sound } from "../lib/sound";
 import { scoreQueue } from "../lib/firebaseService";
 import { useMain } from "../contexts/MainContext";
-import { challengeEndMs } from "../lib/types";
+import { challengeEndMs, type UserCustom } from "../lib/types";
 import { useLivePoints, useScoreSync } from "../lib/useScoreSync";
 import Countdown from "../components/Countdown";
 import Points from "../components/Points";
 import PowerupBar from "./PowerupBar";
+import { nextStreakTier, streakMultiplier } from "../lib/streak";
 import ArenaBackground from "./ArenaBackground";
 import DotSkin from "../components/DotSkin";
 import { cursorCss, DEFAULT_ITEM } from "../lib/cosmetics";
-import type { PowerupId } from "../lib/shop";
+import { arenaSizeStyle, useGameSize } from "../lib/gameSize";
+import { MAX_WHITE_DOTS, MULTI_SLOTS } from "../lib/shop";
+import FollowingStrip from "./FollowingStrip";
+import TrackedMissions from "./TrackedMissions";
+import RivalTracker from "./RivalTracker";
+import { missions } from "../lib/missions";
+import { collide, newDot, place, render, step, type Arena, type DotState, type Point } from "./physics";
+
+type TimedPowerup = "slow" | "big" | "shield" | "double";
 
 const DOT_COLOR = "#f5f5f5";
 const RED_COLOR = "#ff4d4d";
-/** Points taken away when the red dot is clicked */
-const RED_PENALTY = 5;
+/**
+ * Red dot penalty doubles for each red dot clicked in a row: 1, 2, 4, 8, 16, 32, 64 (max).
+ * Hitting the white dot resets it to 1.
+ */
+const RED_PENALTY_START = 1;
+const RED_PENALTY_MAX = 64;
+const redPenalty = (run: number) => Math.min(RED_PENALTY_MAX, RED_PENALTY_START * 2 ** (run - 1));
 /** Chance per second that a new red dot appears (while fewer than RED_MAX are showing) */
 const RED_SPAWN_CHANCE = 0.25;
 /** Most red dots on screen at once */
@@ -26,6 +40,30 @@ const RED_LIFE_MIN = 4_000;
 const RED_LIFE_MAX = 30_000;
 /** Red dots fade out over this long before disappearing (ms) */
 const RED_FADE = 600;
+/** Missing this many times in a row costs 1 point ... */
+const MISS_PENALTY_EVERY = 5;
+/** ... up to this many points per run of misses (5 points = 25 misses) */
+const MISS_PENALTY_MAX = 5;
+const MISS_PENALTY_TEXTS = ["Too many misses!", "Focus!", "Aim for the dot!", "Slow down!", "Missed again…"];
+
+/** Chance per second that a red dot disguises itself as the white dot (it keeps its red glow) */
+const RED_DISGUISE_CHANCE = 0.06;
+/** How long a disguise lasts (ms) */
+const RED_DISGUISE_MIN = 800;
+const RED_DISGUISE_MAX = 2500;
+/** Golden dot: rare, fast, worth 100-1000 points (smaller = more). */
+const GOLD_CHANCE = 1 / 150;     // per second, so roughly every 2-3 minutes of play
+const GOLD_GAP_MS = 65_000;      // never sooner than this after the last one was caught (rules: 60s)
+const GOLD_LIFE = 30_000;        // flies away after 30s if nobody taps it
+const GOLD_SPEED = 2.6;
+const GOLD_FADE = 1000;
+const GOLD_TEXTS = ["GOLDEN!", "JACKPOT!", "Shiny!", "Gold rush!", "Midas touch!"];
+/** 1,000 at its smallest down to 100 at its biggest, in 10 steps by area */
+function goldPoints(size: number, min: number, max: number): number {
+    if (max <= min) return 500;
+    const r = Math.min(1, Math.max(0, (size * size - min * min) / (max * max - min * min)));
+    return 1000 - Math.min(9, Math.floor(r * 10)) * 100;
+}
 /** Power-up effects */
 const SLOW_SPEED = 0.5;
 const BIG_SCALE = 1.6;
@@ -42,115 +80,46 @@ const RED_TEXTS = ["Ouch!", "Not that one!", "Yikes!", "Red means NO", "Oops…"
 const MISS_TEXTS = ["Whoops!", "Missed!", "So close!", "Nope", "Whiff!", "Air ball", "Almost!", "Swing and a miss"];
 const STREAK_TEXTS: Record<number, string> = {
     5: "5 in a row!",
-    10: "10 streak! On fire!",
+    10: "10 STREAK! Points ×2!",
     20: "20 streak! Unstoppable!",
     30: "30 streak! Are you a robot?",
-    50: "50 STREAK! GODLIKE!",
+    50: "50 STREAK! Points ×3!",
+    100: "100 STREAK! Points ×4!",
+    250: "250 streak! GODLIKE!",
+    500: "500 STREAK! Points ×5!",
+    1000: "1,000 streak! Legendary!",
+    10000: "10,000 streak! Are you even human?",
 };
 const pickOne = (list: string[]) => list[Math.floor(Math.random() * list.length)];
 
-/** Smallest dot = 5 points, biggest = 1 point. */
+/**
+ * Smallest dot = 5 points, biggest = 1 point, in 5 equal steps.
+ * The steps follow the dot's area (how big it looks), not its width, so a dot that
+ * looks small really is worth a lot. `size` is the size on screen at the moment of the tap
+ * (without the Big dot power-up).
+ */
 function pointsForSize(size: number, min: number, max: number): number {
-    const r = (size - min) / (max - min);
-    return Math.min(5, Math.max(1, 5 - Math.floor(r * 5)));
+    if (max <= min) return 3;
+    const r = (size * size - min * min) / (max * max - min * min);
+    const clamped = Math.min(1, Math.max(0, r));
+    return 5 - Math.min(4, Math.floor(clamped * 5));
 }
 
-interface Floater { id: number; x: number; y: number; text: string; sub?: string; color: string; kind: "hit" | "red" | "miss" }
+interface Floater { id: number; x: number; y: number; text: string; sub?: string; color: string; kind: "hit" | "red" | "miss" | "gold" }
 interface Ripple { id: number; x: number; y: number }
-
-interface Arena { w: number; h: number; min: number; max: number }
-
-interface DotState {
-    x: number; y: number;
-    vx: number; vy: number;
-    size: number;
-    phase: number;
-    pulseSpeed: number;
-    nextTurn: number;
-    /** Size before the Big dot power-up (points are based on this) */
-    base: number;
-}
 
 interface RedState extends DotState {
     active: boolean;
     /** performance.now() time when this red dot disappears */
     expiresAt: number;
+    /** While now < disguisedUntil it looks like the white dot (red glow stays) */
+    disguisedUntil: number;
+    nextDisguiseCheck: number;
 }
 
-const newDot = (): DotState => ({ x: 200, y: 200, vx: 1, vy: 1, size: 40, base: 40, phase: 0, pulseSpeed: 2, nextTurn: 0 });
-
-interface Point { x: number; y: number }
-
-/**
- * Put a dot somewhere random with a random heading.
- * For fairness it avoids the given points (the other dot, and where the player's
- * finger/cursor is) so a dot never appears right under you.
- */
-function place(st: DotState, a: Arena, avoid: (Point | null)[] = []) {
-    const pad = a.max / 2 + 4;
-    const minGap = a.max * 1.5;
-    for (let i = 0; i < 20; i++) {
-        st.x = pad + Math.random() * Math.max(1, a.w - pad * 2);
-        st.y = pad + Math.random() * Math.max(1, a.h - pad * 2);
-        if (avoid.every(p => !p || Math.hypot(st.x - p.x, st.y - p.y) > minGap)) break;
-    }
-    const speed = Math.min(a.w, a.h) * (0.15 + Math.random() * 0.25);
-    const angle = Math.random() * Math.PI * 2;
-    st.vx = Math.cos(angle) * speed;
-    st.vy = Math.sin(angle) * speed;
-    st.phase = Math.random() * Math.PI * 2;
-    st.pulseSpeed = 1.5 + Math.random() * 2.5;
-}
-
-/** Advance a dot by one frame: wander, pulse size, bounce off walls. */
-function step(st: DotState, a: Arena, dt: number, now: number, speedMul = 1, scale = 1) {
-    if (now > st.nextTurn) {
-        const minDim = Math.min(a.w, a.h);
-        const speed = Math.hypot(st.vx, st.vy) || 100;
-        const angle = Math.atan2(st.vy, st.vx) + (Math.random() - 0.5) * Math.PI * 0.9;
-        const newSpeed = Math.min(minDim * 0.5, Math.max(minDim * 0.12, speed * (0.8 + Math.random() * 0.5)));
-        st.vx = Math.cos(angle) * newSpeed;
-        st.vy = Math.sin(angle) * newSpeed;
-        st.nextTurn = now + 600 + Math.random() * 1800;
-    }
-    st.phase += dt * st.pulseSpeed;
-    st.base = a.min + (a.max - a.min) * (0.5 + 0.5 * Math.sin(st.phase));
-    st.size = st.base * scale;
-    st.x += st.vx * dt * speedMul;
-    st.y += st.vy * dt * speedMul;
-    const r = st.size / 2;
-    if (st.x < r) { st.x = r; st.vx = Math.abs(st.vx); }
-    if (st.x > a.w - r) { st.x = a.w - r; st.vx = -Math.abs(st.vx); }
-    if (st.y < r) { st.y = r; st.vy = Math.abs(st.vy); }
-    if (st.y > a.h - r) { st.y = a.h - r; st.vy = -Math.abs(st.vy); }
-}
-
-/** Bounce two dots off each other (equal mass, elastic) if they overlap. */
-function collide(a: DotState, b: DotState) {
-    const dx = b.x - a.x;
-    const dy = b.y - a.y;
-    const dist = Math.hypot(dx, dy) || 0.001;
-    const minDist = (a.size + b.size) / 2;
-    if (dist >= minDist) return;
-    const nx = dx / dist;
-    const ny = dy / dist;
-    // push them apart so they no longer overlap
-    const push = (minDist - dist) / 2;
-    a.x -= nx * push; a.y -= ny * push;
-    b.x += nx * push; b.y += ny * push;
-    // swap the velocity components along the collision normal (only if moving toward each other)
-    const rel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny;
-    if (rel <= 0) return;
-    a.vx -= rel * nx; a.vy -= rel * ny;
-    b.vx += rel * nx; b.vy += rel * ny;
-}
-
-function render(el: HTMLDivElement | null, st: DotState) {
-    if (!el) return;
-    const r = st.size / 2;
-    el.style.width = `${st.size}px`;
-    el.style.height = `${st.size}px`;
-    el.style.transform = `translate3d(${st.x - r}px, ${st.y - r}px, 0)`;
+interface GoldState extends DotState {
+    active: boolean;
+    expiresAt: number;
 }
 
 export default function GameBoard() {
@@ -158,40 +127,69 @@ export default function GameBoard() {
     const livePoints = useLivePoints();
     const { error: syncError } = useScoreSync();
     const arenaRef = useRef<HTMLDivElement>(null);
-    const dotRef = useRef<HTMLDivElement>(null);
+    /** White dots: [0] is always there, the rest come from the Extra dot power-up */
+    const dotRefs = useRef<(HTMLDivElement | null)[]>([]);
     const redRefs = useRef<(HTMLDivElement | null)[]>([]);
     const arena = useRef<Arena>({ w: 400, h: 400, min: 16, max: 100 });
-    const dot = useRef<DotState>(newDot());
+    const dots = useRef<DotState[]>(Array.from({ length: MAX_WHITE_DOTS }, newDot));
+    const dotOn = useRef<boolean[]>(Array.from({ length: MAX_WHITE_DOTS }, (_, i) => i === 0));
     /** Fixed pool of red dots; inactive ones are hidden */
-    const reds = useRef<RedState[]>(Array.from({ length: RED_MAX }, () => ({ ...newDot(), active: false, expiresAt: 0 })));
+    const reds = useRef<RedState[]>(Array.from({ length: RED_MAX }, () => ({ ...newDot(), active: false, expiresAt: 0, disguisedUntil: 0, nextDisguiseCheck: 0 })));
     const nextRedCheck = useRef(0);
+    const goldRef = useRef<HTMLDivElement | null>(null);
+    const gold = useRef<GoldState>({ ...newDot(), active: false, expiresAt: 0 });
+    const nextGoldCheck = useRef(0);
+    /** Last golden dot caught here or saved on the account (ms) */
+    const lastGold = useRef(0);
+    const savedLastGold = userData?.lastGoldAt ?? 0;
+    useEffect(() => { lastGold.current = Math.max(lastGold.current, savedLastGold); }, [savedLastGold]);
     const lastHit = useRef(0);
     /** Where the player's finger/cursor last was (so dots don't spawn under it) */
     const pointer = useRef<Point | null>(null);
-    const streak = useRef(0);
+    // Continue the streak: the live one if we're mid-session, else the one saved on the account
+    const initialStreak = scoreQueue.currentStreak() ?? userData?.curStreak ?? 0;
+    const streak = useRef(initialStreak);
+    /** Misses in a row (reset by hitting the white dot) */
+    const missRun = useRef(0);
+    /** Red dots clicked in a row (reset by hitting the white dot) */
+    const redRun = useRef(0);
     const [floaters, setFloaters] = useState<Floater[]>([]);
     const [ripples, setRipples] = useState<Ripple[]>([]);
     const [session, setSession] = useState({ hits: 0, clicks: 0 });
+    /** Streak shown on screen (mirrors streak.current) */
+    const [streakShown, setStreakShown] = useState(initialStreak);
     const idRef = useRef(0);
 
     // When each power-up runs out (ms, local clock), read by the animation loop
-    const fx = useRef<Record<PowerupId, number>>({ slow: 0, big: 0, shield: 0, double: 0 });
+    const fx = useRef<Record<TimedPowerup, number>>({ slow: 0, big: 0, shield: 0, double: 0 });
+    /** End time of each Extra dot slot */
+    const multiEnds = useRef<number[]>([]);
     const powerups = userData?.powerups;
     useEffect(() => {
-        const next: Record<PowerupId, number> = { slow: 0, big: 0, shield: 0, double: 0 };
-        for (const id of Object.keys(next) as PowerupId[]) {
-            const p = powerups?.[id];
-            if (p?.start) next[id] = p.start.toMillis() + p.seconds * 1000;
-        }
+        const next: Record<TimedPowerup, number> = { slow: 0, big: 0, shield: 0, double: 0 };
+        const end = (k: string) => {
+            const p = powerups?.[k];
+            return p?.start ? p.start.toMillis() + p.seconds * 1000 : 0;
+        };
+        for (const id of Object.keys(next) as TimedPowerup[]) next[id] = end(id);
         fx.current = next;
+        multiEnds.current = MULTI_SLOTS.map(end);
     }, [powerups]);
-    const isOn = (id: PowerupId) => fx.current[id] > Date.now();
+    const isOn = (id: TimedPowerup) => fx.current[id] > Date.now();
     const muted = !useSyncExternalStore(sound.subscribe, sound.getSettings).enabled;
+    /** Play area size from Settings */
+    const areaSize = useGameSize();
+
+    const hideGold = useCallback(() => {
+        gold.current.active = false;
+        if (goldRef.current) goldRef.current.style.display = "none";
+    }, []);
 
     const hideRed = useCallback((i: number) => {
         reds.current[i].active = false;
+        reds.current[i].disguisedUntil = 0;
         const el = redRefs.current[i];
-        if (el) el.style.display = "none";
+        if (el) { el.style.display = "none"; el.classList.remove("disguised"); }
     }, []);
 
     // Resize handling
@@ -210,7 +208,7 @@ export default function GameBoard() {
             a.max = Math.min(150, Math.max(a.min * 3.5, minDim * 0.16));
         };
         measure();
-        place(dot.current, arena.current);
+        place(dots.current[0], arena.current);
         const ro = new ResizeObserver(measure);
         ro.observe(el);
         return () => ro.disconnect();
@@ -229,7 +227,25 @@ export default function GameBoard() {
             const slow = fx.current.slow > t;
             const big = fx.current.big > t;
             const shield = fx.current.shield > t;
-            step(dot.current, a, dt, now, slow ? SLOW_SPEED : 1, big ? BIG_SCALE : 1);
+            const whites = dots.current;
+            const on = dotOn.current;
+
+            // Extra dot power-up: one more white dot per running slot
+            const wanted = 1 + multiEnds.current.filter(e => e > t).length;
+            for (let i = 1; i < whites.length; i++) {
+                const should = i < wanted;
+                if (should === on[i]) continue;
+                on[i] = should;
+                const el = dotRefs.current[i];
+                if (should) {
+                    place(whites[i], a, [pointer.current, ...whites.filter((_, j) => on[j] && j !== i), ...reds.current.filter(r => r.active)]);
+                    if (el) el.style.display = "block";
+                } else if (el) {
+                    el.style.display = "none";
+                }
+            }
+            const activeWhites = whites.filter((_, i) => on[i]);
+            for (const w of activeWhites) step(w, a, dt, now, slow ? SLOW_SPEED : 1, big ? BIG_SCALE : 1);
 
             const pool = reds.current;
             // Shield clears every red dot
@@ -241,9 +257,11 @@ export default function GameBoard() {
                 const free = pool.findIndex(r => !r.active);
                 if (free !== -1 && Math.random() < RED_SPAWN_CHANCE) {
                     const r = pool[free];
-                    place(r, a, [dot.current, pointer.current, ...pool.filter(o => o.active)]);
+                    place(r, a, [...activeWhites, pointer.current, ...pool.filter(o => o.active)]);
                     r.active = true;
                     r.expiresAt = now + RED_LIFE_MIN + Math.random() * (RED_LIFE_MAX - RED_LIFE_MIN);
+                    r.disguisedUntil = 0;
+                    r.nextDisguiseCheck = now + 1500; // never disguised the moment it appears
                     const el = redRefs.current[free];
                     if (el) { el.style.display = "block"; el.style.opacity = "1"; }
                 }
@@ -252,12 +270,27 @@ export default function GameBoard() {
             pool.forEach((r, i) => {
                 if (!r.active) return;
                 if (now >= r.expiresAt) { hideRed(i); return; }
+                // Sometimes it pretends to be the white dot for a moment
+                const el = redRefs.current[i];
+                if (r.disguisedUntil && now >= r.disguisedUntil) {
+                    r.disguisedUntil = 0;
+                    el?.classList.remove("disguised");
+                } else if (!r.disguisedUntil && now >= r.nextDisguiseCheck) {
+                    r.nextDisguiseCheck = now + 1000;
+                    if (Math.random() < RED_DISGUISE_CHANCE) {
+                        r.disguisedUntil = now + RED_DISGUISE_MIN + Math.random() * (RED_DISGUISE_MAX - RED_DISGUISE_MIN);
+                        el?.classList.add("disguised");
+                    }
+                }
                 step(r, a, dt, now);
             });
-            // bounce: white vs each red, and reds vs each other
+            // bounce: whites vs each other, whites vs reds, and reds vs each other
+            for (let i = 0; i < activeWhites.length; i++) {
+                for (let j = i + 1; j < activeWhites.length; j++) collide(activeWhites[i], activeWhites[j]);
+            }
             for (let i = 0; i < pool.length; i++) {
                 if (!pool[i].active) continue;
-                collide(dot.current, pool[i]);
+                for (const w of activeWhites) collide(w, pool[i]);
                 for (let j = i + 1; j < pool.length; j++) if (pool[j].active) collide(pool[i], pool[j]);
             }
             pool.forEach((r, i) => {
@@ -268,12 +301,35 @@ export default function GameBoard() {
                 const left = r.expiresAt - now;
                 if (el && left < RED_FADE) el.style.opacity = String(Math.max(0, left / RED_FADE));
             });
-            render(dotRef.current, dot.current);
+            whites.forEach((w, i) => { if (on[i]) render(dotRefs.current[i], w); });
+
+            // Golden dot: rare, fast, leaves after 30s
+            const g = gold.current;
+            if (!g.active && now >= nextGoldCheck.current) {
+                nextGoldCheck.current = now + 1000;
+                if (Date.now() - lastGold.current > GOLD_GAP_MS && Math.random() < GOLD_CHANCE) {
+                    place(g, a, [...activeWhites, pointer.current]);
+                    g.vx *= 1.5; g.vy *= 1.5;
+                    g.active = true;
+                    g.expiresAt = now + GOLD_LIFE;
+                    if (goldRef.current) { goldRef.current.style.display = "block"; goldRef.current.style.opacity = "1"; }
+                    sound.goldAppear();
+                }
+            }
+            if (g.active) {
+                if (now >= g.expiresAt) hideGold();
+                else {
+                    step(g, a, dt, now, GOLD_SPEED);
+                    render(goldRef.current, g);
+                    const left = g.expiresAt - now;
+                    if (goldRef.current && left < GOLD_FADE) goldRef.current.style.opacity = String(Math.max(0, left / GOLD_FADE));
+                }
+            }
             raf = requestAnimationFrame(tick);
         };
         raf = requestAnimationFrame(tick);
         return () => cancelAnimationFrame(raf);
-    }, [hideRed]);
+    }, [hideRed, hideGold]);
 
     const float = (fl: Omit<Floater, "id">) => {
         const id = ++idRef.current;
@@ -297,37 +353,80 @@ export default function GameBoard() {
         const tolerance = e.pointerType === "touch" ? Math.max(6, arena.current.min * 0.35) : 2;
         const touches = (st: DotState) => Math.hypot(px - st.x, py - st.y) <= st.size / 2 + tolerance;
         const now = performance.now();
-        const st = dot.current;
+        // the white dot under the pointer (closest one if they overlap)
+        let st: DotState | null = null;
+        for (let i = 0; i < dots.current.length; i++) {
+            const w = dots.current[i];
+            if (!dotOn.current[i] || !touches(w)) continue;
+            if (!st || Math.hypot(px - w.x, py - w.y) < Math.hypot(px - st.x, py - st.y)) st = w;
+        }
         // topmost red dot under the pointer, if any
         const redIndex = reds.current.findIndex(r => r.active && touches(r));
+        const g = gold.current;
 
-        if (touches(st)) {
+        if (g.active && touches(g)) {
+            // the golden dot is on top of everything
+            if (now - lastHit.current <= 90) return;
+            lastHit.current = now;
+            const pts = goldPoints(g.base, arena.current.min, arena.current.max);
+            scoreQueue.addGold(pts);
+            lastGold.current = Date.now();
+            setSession(x => ({ hits: x.hits + 1, clicks: x.clicks + 1 }));
+            streak.current += 1;
+            missRun.current = 0;
+            redRun.current = 0;
+            setStreakShown(streak.current);
+            missions.golden(streak.current, pts);
+            sound.gold();
+            float({ x: g.x, y: g.y, text: `+${pts}`, sub: pickOne(GOLD_TEXTS), color: "#ffd23f", kind: "gold" });
+            if (navigator.vibrate && e.pointerType === "touch") navigator.vibrate([15, 30, 15, 30, 40]);
+            hideGold();
+        } else if (st) {
+            const hitDot: DotState = st;
             if (now - lastHit.current <= 90) return;
             lastHit.current = now;
             // points come from the normal size, so Big dot doesn't lower them
-            const basePts = pointsForSize(st.base, arena.current.min, arena.current.max);
+            const basePts = pointsForSize(hitDot.base, arena.current.min, arena.current.max);
             const doubled = isOn("double");
-            const pts = doubled ? basePts * 2 : basePts;
+            // streak bonus: the hit that reaches 10 in a row already counts double, etc.
+            const newStreak = streak.current + 1;
+            const sMult = streakMultiplier(newStreak);
+            const pts = basePts * (doubled ? 2 : 1) * sMult;
             scoreQueue.addHit(pts);
             setSession(x => ({ hits: x.hits + 1, clicks: x.clicks + 1 }));
-            streak.current++;
+            streak.current = newStreak;
+            missRun.current = 0;
+            redRun.current = 0;
+            setStreakShown(streak.current);
+            missions.hit(basePts, streak.current, pts);
             if (STREAK_TEXTS[streak.current]) sound.streak();
             else sound.hit(basePts, doubled);
-            const sub = STREAK_TEXTS[streak.current] ?? (doubled ? `2× ${pickOne(HIT_TEXTS[basePts])}` : pickOne(HIT_TEXTS[basePts]));
-            float({ x: st.x, y: st.y, text: `+${pts}`, sub, color: DOT_COLOR, kind: "hit" });
+            const bonus = [doubled ? "2×" : "", sMult > 1 ? `streak ×${sMult}` : ""].filter(Boolean).join(" · ");
+            const sub = STREAK_TEXTS[streak.current] ?? (bonus ? `${pickOne(HIT_TEXTS[basePts])} ${bonus}` : pickOne(HIT_TEXTS[basePts]));
+            float({ x: hitDot.x, y: hitDot.y, text: `+${pts}`, sub, color: DOT_COLOR, kind: "hit" });
             if (navigator.vibrate && e.pointerType === "touch") navigator.vibrate(10);
-            place(st, arena.current, [{ x: px, y: py }, ...reds.current.filter(r => r.active)]);
+            place(hitDot, arena.current, [
+                { x: px, y: py },
+                ...dots.current.filter((w, i) => dotOn.current[i] && w !== hitDot),
+                ...reds.current.filter(r => r.active),
+            ]);
         } else if (redIndex !== -1) {
             const rd = reds.current[redIndex];
             if (now - lastHit.current <= 90) return;
             lastHit.current = now;
-            // never take the balance below zero
-            const penalty = Math.min(RED_PENALTY, Math.max(0, livePoints));
+            // doubles for every red dot in a row (1, 2, 4 … 64); points can go negative
+            redRun.current++;
+            missions.red();
+            const penalty = redPenalty(redRun.current);
             scoreQueue.addRed(penalty);
             setSession(x => ({ ...x, clicks: x.clicks + 1 }));
             streak.current = 0;
+            setStreakShown(0);
             sound.red();
-            float({ x: rd.x, y: rd.y, text: `−${penalty}`, sub: pickOne(RED_TEXTS), color: RED_COLOR, kind: "red" });
+            const sub = redRun.current >= 2
+                ? `${redRun.current} reds in a row!${penalty >= RED_PENALTY_MAX ? " (max)" : ""}`
+                : pickOne(RED_TEXTS);
+            float({ x: rd.x, y: rd.y, text: `−${penalty}`, sub, color: RED_COLOR, kind: "red" });
             if (navigator.vibrate && e.pointerType === "touch") navigator.vibrate([30, 40, 30]);
             hideRed(redIndex);
         } else {
@@ -337,15 +436,54 @@ export default function GameBoard() {
             setRipples(r => [...r.slice(-8), { id, x: px, y: py }]);
             const lostStreak = streak.current >= 5;
             streak.current = 0;
-            if (lostStreak) sound.streakLost();
+            setStreakShown(0);
+            // every 5 misses in a row costs 1 point, up to 5 points (25 misses)
+            missRun.current++;
+            const penalized = missRun.current % MISS_PENALTY_EVERY === 0
+                && missRun.current <= MISS_PENALTY_EVERY * MISS_PENALTY_MAX;
+            const penalty = penalized ? 1 : 0;   // points can go negative
+            if (penalty > 0) scoreQueue.addMissPenalty(penalty);
+
+            if (penalized) sound.red();
+            else if (lostStreak) sound.streakLost();
             else sound.miss();
-            // don't show text on every single miss, it gets noisy
-            if (lostStreak || Math.random() < 0.6) {
+            if (penalized) {
+                float({ x: px, y: py, text: `−${penalty}`, sub: pickOne(MISS_PENALTY_TEXTS), color: RED_COLOR, kind: "red" });
+            } else if (lostStreak || Math.random() < 0.6) {
+                // don't show text on every single miss, it gets noisy
                 float({ x: px, y: py, text: lostStreak ? "Streak lost!" : pickOne(MISS_TEXTS), color: "var(--muted)", kind: "miss" });
             }
             setTimeout(() => setRipples(r => r.filter(v => v.id !== id)), 500);
         }
     };
+
+    // The dot elements only change when the equipped skins do. Memoized so a hit (which
+    // re-renders the board for the score/floaters) doesn't touch the dots or re-run their refs.
+    const dotId = userData?.equipped.dot ?? DEFAULT_ITEM.dot;
+    const redId = userData?.equipped.red ?? DEFAULT_ITEM.red;
+    const customKey = JSON.stringify(userData?.custom ?? null);
+    const dotLayer = useMemo(() => {
+        const custom = JSON.parse(customKey) as UserCustom | null;
+        return (
+            <>
+                {Array.from({ length: RED_MAX }, (_, i) => (
+                    <div key={i} ref={el => { redRefs.current[i] = el; }} className="dot red" style={{ display: "none" }}>
+                        {custom && <DotSkin slot="red" id={redId} custom={custom} />}
+                        {/* shown briefly when this red dot disguises itself as the white dot */}
+                        {custom && <DotSkin slot="dot" id={dotId} custom={custom} className="disguise-skin" />}
+                    </div>
+                ))}
+                <div ref={goldRef} className="dot gold" style={{ display: "none" }} aria-label="Golden dot">
+                    <span className="gold-shine" />
+                </div>
+                {Array.from({ length: MAX_WHITE_DOTS }, (_, i) => (
+                    <div key={i} ref={el => { dotRefs.current[i] = el; }} className="dot" style={i === 0 ? undefined : { display: "none" }}>
+                        {custom && <DotSkin slot="dot" id={dotId} custom={custom} />}
+                    </div>
+                ))}
+            </>
+        );
+    }, [dotId, redId, customKey]);
 
     const active = challenges.filter(c => c.status === "active");
     const accuracy = session.clicks ? Math.round((session.hits / session.clicks) * 100) : 0;
@@ -368,10 +506,14 @@ export default function GameBoard() {
                     })}
                 </div>
             )}
+            {userData && userData.following.length > 0 && <FollowingStrip uids={userData.following} />}
+            <TrackedMissions />
+            <RivalTracker />
+            <div className="arena-frame">
             <div
                 ref={arenaRef}
                 className="arena"
-                style={{ cursor: cursorCss(userData?.equipped.cursor ?? DEFAULT_ITEM.cursor, userData?.custom.cursorUrl) }}
+                style={{ ...arenaSizeStyle(areaSize), cursor: cursorCss(userData?.equipped.cursor ?? DEFAULT_ITEM.cursor, userData?.custom.cursorUrl) }}
                 onPointerDown={onPointerDown}
                 onPointerMove={e => {
                     const r = arenaRef.current?.getBoundingClientRect();
@@ -381,14 +523,7 @@ export default function GameBoard() {
                 onContextMenu={e => e.preventDefault()}
             >
                 <ArenaBackground id={userData?.equipped.bg ?? DEFAULT_ITEM.bg} uploadUrl={userData?.custom.bgUrl} trackRef={arenaRef} />
-                {Array.from({ length: RED_MAX }, (_, i) => (
-                    <div key={i} ref={el => { redRefs.current[i] = el; }} className="dot red" style={{ display: "none" }}>
-                        {userData && <DotSkin slot="red" id={userData.equipped.red} custom={userData.custom} />}
-                    </div>
-                ))}
-                <div ref={dotRef} className="dot">
-                    {userData && <DotSkin slot="dot" id={userData.equipped.dot} custom={userData.custom} />}
-                </div>
+                {dotLayer}
                 <PowerupBar user={userData} />
                 <button
                     className="mute-btn"
@@ -399,6 +534,21 @@ export default function GameBoard() {
                 >
                     {muted ? <VolumeX size={18} /> : <Volume2 size={18} />}
                 </button>
+                {streakShown >= 2 && (
+                    <div
+                        key={streakShown}
+                        className={`streak-counter ${streakShown >= 50 ? "s50" : streakShown >= 20 ? "s20" : streakShown >= 10 ? "s10" : ""}`}
+                        aria-live="polite"
+                    >
+                        {streakShown}×
+                        {streakMultiplier(streakShown) > 1 && (
+                            <span className="streak-mult">{streakMultiplier(streakShown)}× points</span>
+                        )}
+                    </div>
+                )}
+                {streakShown >= 2 && nextStreakTier(streakShown) && streakShown >= nextStreakTier(streakShown)!.at * 0.9 && (
+                    <div className="streak-next">{(nextStreakTier(streakShown)!.at - streakShown).toLocaleString()} more for {nextStreakTier(streakShown)!.mult}× points</div>
+                )}
                 <div className="arena-stats">
                     <span>{accuracy}% accuracy</span>
                     <span><b><Points value={livePoints} /></b> pts</span>
@@ -413,8 +563,9 @@ export default function GameBoard() {
                     <span key={r.id} className="ripple" style={{ left: r.x, top: r.y }} />
                 ))}
                 {session.clicks === 0 && (
-                    <div className="arena-hint">Tap the white dot. Smaller = more points (up to 5). Avoid the red dots!</div>
+                    <div className="arena-hint">Tap the white dot. Smaller = more points (up to 5). Avoid the red dots and don’t miss too much! Golden dots are rare: catch one for up to 1,000 points.</div>
                 )}
+            </div>
             </div>
         </div>
     );

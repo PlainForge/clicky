@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Star } from "lucide-react";
 import { useMain } from "../contexts/MainContext";
+import Portal from "./Portal";
 
 /** Full-screen "you prestiged!" message, shown when the prestige level goes up. */
 export default function PrestigeCelebration() {
@@ -19,6 +20,7 @@ export default function PrestigeCelebration() {
     if (!show) return null;
 
     return (
+        <Portal>
         <div className="prestige-overlay" onClick={() => setSeen(prestige)}>
             <div className="card prestige-card">
                 <Star className="prestige-star" size={64} fill="currentColor" />
@@ -29,5 +31,6 @@ export default function PrestigeCelebration() {
                 <button className="btn primary" onClick={() => setSeen(prestige)}>Let's go</button>
             </div>
         </div>
+        </Portal>
     );
 }

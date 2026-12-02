@@ -1,51 +1,93 @@
 import { useState } from "react";
-import { Link } from "react-router";
-import { Check, Timer, X } from "lucide-react";
+import { Link, useSearchParams } from "react-router";
+import { Check, History, Search, Timer, X } from "lucide-react";
 import { useMain } from "../contexts/MainContext";
-import { challengePayout, challengeService, friendlyError } from "../lib/firebaseService";
+import { challengePayout, challengeService, CLOSED_STATUSES, friendlyError } from "../lib/firebaseService";
 import { challengeEndMs, type Challenge } from "../lib/types";
+import { usePresence } from "../lib/presence";
 import Countdown from "../components/Countdown";
 import Points from "../components/Points";
 import { formatMinutes } from "../lib/format";
 
+type Tab = "history" | "active" | "incoming" | "sent";
+const RECENT = 6;
+
 export default function Challenges() {
     const { userData, challenges } = useMain();
+    const [params, setParams] = useSearchParams();
     if (!userData) return null;
     const me = userData.uid;
 
-    const incoming = challenges.filter(c => c.status === "pending" && c.to === me);
-    const outgoing = challenges.filter(c => c.status === "pending" && c.from === me);
-    const active = challenges.filter(c => c.status === "active");
-    const past = challenges.filter(c => c.status === "finished" || c.status === "declined" || c.status === "cancelled");
+    const lists: Record<Tab, Challenge[]> = {
+        history: challenges.filter(c => (CLOSED_STATUSES as readonly string[]).includes(c.status)),
+        active: challenges.filter(c => c.status === "active" || c.status === "ready"),
+        incoming: challenges.filter(c => c.status === "pending" && c.to === me),
+        sent: challenges.filter(c => c.status === "pending" && c.from === me),
+    };
+    const tabs: { id: Tab; label: string; badge?: boolean }[] = [
+        { id: "history", label: "History" },
+        { id: "active", label: "Active", badge: lists.active.length > 0 },
+        { id: "incoming", label: "Incoming", badge: lists.incoming.length > 0 },
+        { id: "sent", label: "Sent" },
+    ];
+    const asked = params.get("tab") as Tab | null;
+    // Open on whatever needs you; otherwise history
+    const tab: Tab = asked && asked in lists ? asked
+        : lists.incoming.length ? "incoming" : lists.active.length ? "active" : "history";
+
+    const empty: Record<Tab, string> = {
+        history: "No finished challenges yet.",
+        active: "No active challenges.",
+        incoming: "No one has challenged you yet.",
+        sent: "No sent challenges waiting for an answer.",
+    };
+    const shown = tab === "history" ? lists.history.slice(0, RECENT) : lists[tab];
 
     return (
         <div className="page">
-            <h1 className="page-title">Challenges</h1>
-            <p className="muted">Challenge another player from the <Link to="/search">search page</Link> or their profile.</p>
+            <div className="board-head">
+                <h1 className="page-title">Duels</h1>
+                <Link to={`/history/${me}`} className="btn small"><History size={14} /> Full history</Link>
+            </div>
+            <p className="muted small">
+                Challenge a <Link to="/friends">friend</Link> or <Link to="/search"><Search size={12} /> find a player</Link>.
+                Duels last up to 5 minutes and start once you're both online.
+            </p>
 
-            <Section title="Active" list={active} empty="No active challenges." me={me} />
-            <Section title="Incoming" list={incoming} empty="No one has challenged you yet." me={me} />
-            <Section title="Waiting for response" list={outgoing} empty="No sent challenges pending." me={me} />
-            <Section title="History" list={past} empty="No finished challenges." me={me} />
+            <div className="tabs duel-tabs" role="tablist">
+                {tabs.map(t => (
+                    <button
+                        key={t.id}
+                        role="tab"
+                        aria-selected={tab === t.id}
+                        className={tab === t.id ? "tab active" : "tab"}
+                        onClick={() => setParams({ tab: t.id }, { replace: true })}
+                    >
+                        {t.label}
+                        {lists[t.id].length > 0 && <span className={`tab-count ${t.badge ? "hot" : ""}`}>{lists[t.id].length}</span>}
+                    </button>
+                ))}
+            </div>
+
+            <div key={tab} className="tab-panel">
+                {shown.length === 0 ? <p className="empty">{empty[tab]}</p> : (
+                    <div className="challenge-list">
+                        {shown.map(c => <ChallengeCard key={c.id} c={c} me={me} />)}
+                    </div>
+                )}
+                {tab === "history" && lists.history.length > 0 && (
+                    <Link to={`/history/${me}`} className="btn full-history-btn">
+                        <History size={16} /> See all {lists.history.length > RECENT ? lists.history.length : ""} challenges with full details
+                    </Link>
+                )}
+            </div>
         </div>
-    );
-}
-
-function Section({ title, list, empty, me }: { title: string; list: Challenge[]; empty: string; me: string }) {
-    return (
-        <section className="challenge-section">
-            <h2>{title} {list.length > 0 && <span className="muted">({list.length})</span>}</h2>
-            {list.length === 0 ? <p className="muted small">{empty}</p> : (
-                <div className="challenge-list">
-                    {list.map(c => <ChallengeCard key={c.id} c={c} me={me} />)}
-                </div>
-            )}
-        </section>
     );
 }
 
 function ChallengeCard({ c, me }: { c: Challenge; me: string }) {
     const { userData } = useMain();
+    const isOnline = usePresence();
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
     const oppId = c.from === me ? c.to : c.from;
@@ -70,12 +112,17 @@ function ChallengeCard({ c, me }: { c: Challenge; me: string }) {
         result = <span className="result muted">{c.from === me ? "Declined" : "You declined"}</span>;
     } else if (c.status === "cancelled") {
         result = <span className="result muted">Cancelled</span>;
+    } else if (c.status === "aborted") {
+        result = <span className="result muted">Called off · bets returned</span>;
     }
 
     return (
         <div className={`card challenge-card status-${c.status}`}>
             <div className="challenge-top">
-                <Link to={`/u/${oppId}`} className="challenge-opp">vs <b>{oppName}</b></Link>
+                <Link to={`/u/${oppId}`} className="challenge-opp">
+                    vs <b>{oppName}</b>
+                    {isOnline(oppId) && <span className="online-pill">online</span>}
+                </Link>
                 <span className="chip">{c.bet ? <Points value={c.bet} suffix=" pts" /> : "Friendly"}</span>
             </div>
 
@@ -87,6 +134,13 @@ function ChallengeCard({ c, me }: { c: Challenge; me: string }) {
                 </div>
             )}
 
+            {c.status === "ready" && (
+                <p className="waiting-online small">
+                    <span className={`pulse-dot ${isOnline(oppId) ? "" : "waiting"}`} />
+                    {isOnline(oppId) ? "Both online, starting…" : `Starts when ${oppName} is online.`}
+                </p>
+            )}
+
             <div className="challenge-meta">
                 {c.status === "active" && end
                     ? <span><Timer size={14} /> <Countdown to={end} /> left</span>
@@ -94,7 +148,15 @@ function ChallengeCard({ c, me }: { c: Challenge; me: string }) {
                 {result}
             </div>
 
-            {c.status === "active" && <Link to="/" className="btn primary small">Play now</Link>}
+            {c.status === "active" && <Link to="/play" className="btn primary small">Play now</Link>}
+
+            {c.status === "ready" && (
+                <div className="challenge-actions">
+                    <button className="btn small" disabled={busy} onClick={() => act(() => challengeService.abort(c))}>
+                        Call off (refund both)
+                    </button>
+                </div>
+            )}
 
             {c.status === "pending" && c.to === me && (
                 <div className="challenge-actions">

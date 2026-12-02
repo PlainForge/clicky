@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { AlertTriangle } from "lucide-react";
+import Portal from "./Portal";
 
 export interface ConfirmOptions {
     title: string;
@@ -38,6 +39,7 @@ export default function ConfirmDialog({ title, message, confirmLabel = "Confirm"
     }, [onClose]);
 
     return (
+        <Portal>
         <div className="modal-backdrop confirm-backdrop" onClick={() => onClose(false)}>
             <div
                 ref={boxRef}
@@ -56,5 +58,6 @@ export default function ConfirmDialog({ title, message, confirmLabel = "Confirm"
                 </div>
             </div>
         </div>
+        </Portal>
     );
 }

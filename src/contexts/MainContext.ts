@@ -1,6 +1,6 @@
 import { createContext, useContext } from 'react';
 import type { User } from 'firebase/auth';
-import type { Challenge, UserDoc } from '../lib/types';
+import type { Challenge, Friendship, UserDoc } from '../lib/types';
 
 export interface MainContextType {
     user: User | null;
@@ -8,6 +8,8 @@ export interface MainContextType {
     isAdmin: boolean;
     loading: boolean;
     challenges: Challenge[];
+    /** Every friendship doc this player is in (pending, accepted, declined) */
+    friendships: Friendship[];
 }
 
 export const MainContext = createContext<MainContextType | null>(null);

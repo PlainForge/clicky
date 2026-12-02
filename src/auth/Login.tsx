@@ -1,4 +1,5 @@
 import { useState } from "react";
+import logo from "../assets/clicky-logo.svg";
 import { authService, friendlyError } from "../lib/firebaseService";
 
 type Mode = "signin" | "signup" | "reset";
@@ -38,7 +39,7 @@ export default function Login() {
     return (
         <div className="login-page">
             <div className="login-card card">
-                <div className="login-logo"><span className="brand-dot big" /></div>
+                <div className="login-logo"><img src={logo} alt="Clicky" className="login-logo-img" width={96} height={96} /></div>
                 <h1 className="title-main">Clicky</h1>
                 <p className="title-sub">by PlainForge</p>
 
