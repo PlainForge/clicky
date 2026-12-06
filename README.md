@@ -117,3 +117,13 @@ npm run dev
 
 Since there are no Cloud Functions, the rules make cheating hard but not impossible —
 a determined user could still script "perfect" clicks within the rate limits.
+
+## Tests and deployment
+
+- `npm test`: lint, typecheck, and the Firestore rules tests (`tests/firestore.rules.test.mjs`, run against the local emulator; needs Java).
+- `npm run deploy`: builds and deploys hosting plus Firestore rules and indexes.
+
+GitHub Actions (`.github/workflows/deploy.yml`) runs `npm test` on every push and pull request to `main`. If the tests pass on a push to `main`, it runs `npm run deploy`. It needs these repository secrets:
+
+- `FIREBASE_SERVICE_ACCOUNT`: a service account key (JSON) for the Firebase project, with the Firebase Hosting Admin and Firebase Rules Admin roles (plus Cloud Datastore Index Admin for indexes).
+- `VITE_API_KEY`: the same value as in `.env.local`.
