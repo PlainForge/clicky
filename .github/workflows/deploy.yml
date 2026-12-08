@@ -65,6 +65,20 @@ jobs:
         with:
           credentials_json: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
 
-      - run: npm run deploy
+      # The secret must be just the key (AIza…), not the whole `VITE_API_KEY=…` line
+      # from .env.local. A malformed key builds fine but breaks every sign-in with
+      # auth/api-key-not-valid, so clean it up here and stop if it still looks wrong.
+      - name: Check the Firebase API key
         env:
-          VITE_API_KEY: ${{ secrets.VITE_API_KEY }}
+          RAW_KEY: ${{ secrets.VITE_API_KEY }}
+        run: |
+          key="$(printf '%s' "$RAW_KEY" | tr -d '\r\n\t "'"'"' ')"
+          key="${key#VITE_API_KEY=}"
+          if ! printf '%s' "$key" | grep -Eq '^AIza[0-9A-Za-z_-]{35}$'; then
+            echo "::error::The VITE_API_KEY secret is missing or malformed. Set it to only the key value (starts with AIza, 39 characters)."
+            exit 1
+          fi
+          echo "::add-mask::$key"
+          echo "VITE_API_KEY=$key" >> "$GITHUB_ENV"
+
+      - run: npm run deploy

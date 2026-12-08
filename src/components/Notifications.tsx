@@ -66,7 +66,7 @@ function useNotificationWatcher() {
                     id: `duel-start:${c.id}`, kind: "online", at: ms(c.startAt),
                     text: `${opp} is online. Your duel has started!`,
                     sub: `${c.durationMinutes} min · tap to play`,
-                    link: "/play",
+                    link: "/",
                 });
             }
             if (c.status === "declined" && iAmFrom) {

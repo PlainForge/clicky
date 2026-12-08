@@ -4,7 +4,7 @@ import { sound } from "../lib/sound";
 import { scoreQueue } from "../lib/firebaseService";
 import { useMain } from "../contexts/MainContext";
 import { challengeEndMs, type UserCustom } from "../lib/types";
-import { useLivePoints, useScoreSync } from "../lib/useScoreSync";
+import { useScoreSync } from "../lib/useScoreSync";
 import Countdown from "../components/Countdown";
 import Points from "../components/Points";
 import PowerupBar from "./PowerupBar";
@@ -20,7 +20,7 @@ import RivalTracker from "./RivalTracker";
 import { missions } from "../lib/missions";
 import { collide, newDot, place, render, step, type Arena, type DotState, type Point } from "./physics";
 
-type TimedPowerup = "slow" | "big" | "shield" | "double";
+type TimedPowerup = "slow" | "big" | "shield" | "double" | "freeze" | "triple";
 
 const DOT_COLOR = "#f5f5f5";
 const RED_COLOR = "#ff4d4d";
@@ -124,7 +124,6 @@ interface GoldState extends DotState {
 
 export default function GameBoard() {
     const { userData, challenges } = useMain();
-    const livePoints = useLivePoints();
     const { error: syncError } = useScoreSync();
     const arenaRef = useRef<HTMLDivElement>(null);
     /** White dots: [0] is always there, the rest come from the Extra dot power-up */
@@ -161,12 +160,12 @@ export default function GameBoard() {
     const idRef = useRef(0);
 
     // When each power-up runs out (ms, local clock), read by the animation loop
-    const fx = useRef<Record<TimedPowerup, number>>({ slow: 0, big: 0, shield: 0, double: 0 });
+    const fx = useRef<Record<TimedPowerup, number>>({ slow: 0, big: 0, shield: 0, double: 0, freeze: 0, triple: 0 });
     /** End time of each Extra dot slot */
     const multiEnds = useRef<number[]>([]);
     const powerups = userData?.powerups;
     useEffect(() => {
-        const next: Record<TimedPowerup, number> = { slow: 0, big: 0, shield: 0, double: 0 };
+        const next: Record<TimedPowerup, number> = { slow: 0, big: 0, shield: 0, double: 0, freeze: 0, triple: 0 };
         const end = (k: string) => {
             const p = powerups?.[k];
             return p?.start ? p.start.toMillis() + p.seconds * 1000 : 0;
@@ -225,6 +224,7 @@ export default function GameBoard() {
 
             const t = Date.now();
             const slow = fx.current.slow > t;
+            const frozen = fx.current.freeze > t;
             const big = fx.current.big > t;
             const shield = fx.current.shield > t;
             const whites = dots.current;
@@ -245,7 +245,7 @@ export default function GameBoard() {
                 }
             }
             const activeWhites = whites.filter((_, i) => on[i]);
-            for (const w of activeWhites) step(w, a, dt, now, slow ? SLOW_SPEED : 1, big ? BIG_SCALE : 1);
+            for (const w of activeWhites) step(w, a, dt, now, frozen ? 0 : slow ? SLOW_SPEED : 1, big ? BIG_SCALE : 1);
 
             const pool = reds.current;
             // Shield clears every red dot
@@ -387,11 +387,13 @@ export default function GameBoard() {
             lastHit.current = now;
             // points come from the normal size, so Big dot doesn't lower them
             const basePts = pointsForSize(hitDot.base, arena.current.min, arena.current.max);
-            const doubled = isOn("double");
+            // 3× and 2× don't stack: the best one running counts
+            const pMult = isOn("triple") ? 3 : isOn("double") ? 2 : 1;
+            const doubled = pMult > 1;
             // streak bonus: the hit that reaches 10 in a row already counts double, etc.
             const newStreak = streak.current + 1;
             const sMult = streakMultiplier(newStreak);
-            const pts = basePts * (doubled ? 2 : 1) * sMult;
+            const pts = basePts * pMult * sMult;
             scoreQueue.addHit(pts);
             setSession(x => ({ hits: x.hits + 1, clicks: x.clicks + 1 }));
             streak.current = newStreak;
@@ -401,7 +403,7 @@ export default function GameBoard() {
             missions.hit(basePts, streak.current, pts);
             if (STREAK_TEXTS[streak.current]) sound.streak();
             else sound.hit(basePts, doubled);
-            const bonus = [doubled ? "2×" : "", sMult > 1 ? `streak ×${sMult}` : ""].filter(Boolean).join(" · ");
+            const bonus = [doubled ? `${pMult}×` : "", sMult > 1 ? `streak ×${sMult}` : ""].filter(Boolean).join(" · ");
             const sub = STREAK_TEXTS[streak.current] ?? (bonus ? `${pickOne(HIT_TEXTS[basePts])} ${bonus}` : pickOne(HIT_TEXTS[basePts]));
             float({ x: hitDot.x, y: hitDot.y, text: `+${pts}`, sub, color: DOT_COLOR, kind: "hit" });
             if (navigator.vibrate && e.pointerType === "touch") navigator.vibrate(10);
@@ -489,7 +491,8 @@ export default function GameBoard() {
     const accuracy = session.clicks ? Math.round((session.hits / session.clicks) * 100) : 0;
 
     return (
-        <div className="game">
+        <div className="game main-game">
+            <div className="game-overlays">
             {syncError && <p className="sync-error">Couldn't save your points: {syncError} Retrying…</p>}
             {active.length > 0 && userData && (
                 <div className="hud-challenges">
@@ -509,6 +512,7 @@ export default function GameBoard() {
             {userData && userData.following.length > 0 && <FollowingStrip uids={userData.following} />}
             <TrackedMissions />
             <RivalTracker />
+            </div>
             <div className="arena-frame">
             <div
                 ref={arenaRef}
@@ -550,8 +554,7 @@ export default function GameBoard() {
                     <div className="streak-next">{(nextStreakTier(streakShown)!.at - streakShown).toLocaleString()} more for {nextStreakTier(streakShown)!.mult}× points</div>
                 )}
                 <div className="arena-stats">
-                    <span>{accuracy}% accuracy</span>
-                    <span><b><Points value={livePoints} /></b> pts</span>
+                    {session.clicks > 0 && <span>{accuracy}% accuracy</span>}
                 </div>
                 {floaters.map(f => (
                     <span key={f.id} className={`floater ${f.kind}`} style={{ left: f.x, top: f.y, color: f.color }}>

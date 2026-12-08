@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from "react";
-import { useSearchParams } from "react-router";
-import { Check, ChevronLeft, ChevronRight, Clock, Lock, Palette, ShoppingBag, Upload } from "lucide-react";
+import { Link, useSearchParams } from "react-router";
+import { Backpack, Check, ChevronLeft, ChevronRight, Clock, Palette, ShoppingBag, Upload } from "lucide-react";
 import { useMain } from "../contexts/MainContext";
 import { cosmeticService, friendlyError, ICON_PRICE, shopService, userService } from "../lib/firebaseService";
 import { MAX_WHITE_DOTS, MULTI_SLOTS, multiLeft, POWERUPS, powerupMsLeft } from "../lib/shop";
 import { SHOP_BORDERS, type BorderPreset } from "../lib/borders";
-import { cursorCss, cursorSvgUrl, itemsFor, type ShopItem, type Slot } from "../lib/cosmetics";
+import { itemsFor, type ShopItem, type Slot } from "../lib/cosmetics";
 import { AVATAR_ICONS, ICON_BACKGROUNDS, ICON_COLORS, encodeAvatarIcon, parseAvatarIcon } from "../lib/avatarIcons";
 import { formatDuration } from "../lib/format";
 import { useConfirm } from "../lib/useConfirm";
@@ -15,10 +15,8 @@ import type { UserDoc } from "../lib/types";
 import Avatar from "../components/Avatar";
 import Points from "../components/Points";
 import PowerupIcon from "../components/PowerupIcon";
-import DotSkin from "../components/DotSkin";
 import DotDesigner from "../components/DotDesigner";
-import ArenaBackground from "../game/ArenaBackground";
-import ProfileBanner from "../components/ProfileBanner";
+import { ItemButton, ItemPreview } from "../components/ShopItem";
 
 type Tab = "powerups" | "icons" | "borders" | "banner" | "cursor" | "dot" | "red" | "bg";
 const TABS: { id: Tab; label: string }[] = [
@@ -94,6 +92,7 @@ export default function Shop() {
         <div className="page shop">
             <div className="shop-head">
                 <h1 className="page-title"><ShoppingBag size={26} /> Shop</h1>
+                <Link to="/inventory" className="btn ghost small shop-inventory-link"><Backpack size={14} /> Inventory</Link>
                 <div className="shop-balance">
                     <span className="muted small">Your points</span>
                     <b><Points value={userData.points} interactive={false} /></b>
@@ -178,7 +177,7 @@ function PowerupsTab({ user, busy, act }: { user: UserDoc; busy: string | null; 
                     const extra = isMulti ? multiLeft(user, now).length : 0;
                     const full = isMulti && extra >= MULTI_SLOTS.length;
                     return (
-                        <div key={p.id} className={`card powerup-card ${left > 0 ? "active" : ""} ${p.id === "double" ? "premium" : ""}`}>
+                        <div key={p.id} className={`card powerup-card ${left > 0 ? "active" : ""} ${p.id === "double" || p.id === "triple" ? "premium" : ""}`}>
                             <div className="powerup-top">
                                 <span className="powerup-icon"><PowerupIcon id={p.id} /></span>
                                 {left > 0 && <span className="chip"><Clock size={12} /> {formatDuration(left)}</span>}
@@ -387,56 +386,5 @@ function CosmeticsTab({ slot, user, busy, act, confirmBuy, onDesign }: {
                 })}
             </div>
         </section>
-    );
-}
-
-function ItemPreview({ item, user, size }: { item: ShopItem; user: UserDoc; size: number }) {
-    const name = item.id.split(":")[1];
-    if (item.slot === "dot" || item.slot === "red") {
-        const missingUpload = name === "upload" && !(item.slot === "dot" ? user.custom.dotUrl : user.custom.redUrl);
-        return (
-            <div className="preview-stage" style={{ width: size * 1.6, height: size }}>
-                <div className="preview-dot" style={{ width: size * 0.55, height: size * 0.55 }}>
-                    <DotSkin slot={item.slot} id={item.id} custom={user.custom} />
-                </div>
-                {missingUpload && <Upload className="preview-hint" size={18} />}
-            </div>
-        );
-    }
-    if (item.slot === "banner") {
-        return (
-            <div className="preview-stage" style={{ width: size * 1.6, height: size }}>
-                <ProfileBanner id={item.id} uploadUrl={user.custom.bannerUrl} className="banner-fill" />
-                {name === "upload" && !user.custom.bannerUrl && <Upload className="preview-hint" size={18} />}
-            </div>
-        );
-    }
-    if (item.slot === "bg") {
-        return (
-            <div className="preview-stage" style={{ width: size * 1.6, height: size }}>
-                <ArenaBackground id={item.id} uploadUrl={user.custom.bgUrl} preview />
-                {name === "upload" && !user.custom.bgUrl && <Upload className="preview-hint" size={18} />}
-            </div>
-        );
-    }
-    const img = name === "upload" ? user.custom.cursorUrl : cursorSvgUrl(name);
-    return (
-        <div className="preview-stage cursor-preview" style={{ width: size * 1.6, height: size, cursor: cursorCss(item.id, user.custom.cursorUrl) }}>
-            {img ? <img src={img} alt="" width={32} height={32} draggable={false} /> : name === "upload" ? <Upload size={18} /> : <span className="muted small">Standard</span>}
-        </div>
-    );
-}
-
-function ItemButton({ owned, equipped, price, points, busy, onBuy, onEquip }: {
-    owned: boolean; equipped: boolean; price: number; points: number; busy: boolean;
-    onBuy: () => void; onEquip: () => void;
-}) {
-    if (equipped) return <span className="chip equipped-chip"><Check size={12} /> Equipped</span>;
-    if (owned) return <button className="btn small" disabled={busy} onClick={onEquip}>Equip</button>;
-    const afford = points >= price;
-    return (
-        <button className="btn primary small" disabled={!afford || busy} onClick={onBuy} title={afford ? "" : "Not enough points"}>
-            {!afford && <Lock size={12} />} {busy ? "Buying…" : price.toLocaleString()}
-        </button>
     );
 }

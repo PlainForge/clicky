@@ -49,7 +49,7 @@ function MissionCard({ m, progress, claimed, onClaim, busy, tracked, onTrack }: 
                         >
                             {tracked ? <><Pin size={14} fill="currentColor" /> Tracking</> : <><Pin size={14} /> Track</>}
                         </button>
-                        <Link to={m.kind === "arcade" ? "/arcade" : "/play"} className="btn small">Go</Link>
+                        <Link to={m.kind === "arcade" ? "/arcade" : "/"} className="btn small">Go</Link>
                     </div>
                 )}
             </div>

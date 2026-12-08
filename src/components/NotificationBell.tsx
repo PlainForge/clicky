@@ -37,16 +37,17 @@ export default function NotificationBell() {
 
     return (
         <div className="bell" ref={ref}>
-            <button className="icon-btn bell-btn" onClick={toggle} aria-label={`Notifications${unread ? ` (${unread} new)` : ""}`} title="Notifications">
+            <button className="icon-btn bell-btn" onClick={toggle} aria-expanded={open} aria-label={`Notifications${unread ? ` (${unread} new)` : ""}`} title="Notifications">
                 <Bell size={18} />
                 {unread > 0 && <span className="badge bell-badge">{unread > 9 ? "9+" : unread}</span>}
             </button>
             {open && (
-                <div className="bell-panel card">
+                <div className="bell-panel card dropdown" role="dialog" aria-label="Notifications">
                     <div className="bell-head">
                         <b>Notifications</b>
                         {history.length > 0 && <button className="link-btn small" onClick={() => notifications.clear()}>Clear</button>}
                     </div>
+                    <div className="dropdown-body">
                     {history.length === 0 ? (
                         <p className="muted small bell-empty">Nothing yet. Friend requests, duels and pings show up here.</p>
                     ) : (
@@ -71,6 +72,7 @@ export default function NotificationBell() {
                             ))}
                         </ul>
                     )}
+                    </div>
                 </div>
             )}
         </div>

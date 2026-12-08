@@ -1,6 +1,6 @@
 import type { UserDoc } from "./types";
 
-export type PowerupId = "slow" | "big" | "shield" | "double" | "multi";
+export type PowerupId = "slow" | "big" | "shield" | "double" | "multi" | "freeze" | "triple";
 
 export interface PowerupDef {
     id: PowerupId;
@@ -30,7 +30,9 @@ export const POWERUPS: PowerupDef[] = [
     { id: "slow", name: "Slow-mo", description: "White dots move at half speed.", price: 120 },
     { id: "big", name: "Big dot", description: "White dots are 60% bigger. Points stay the same.", price: 120 },
     { id: "multi", name: "Extra dot", description: "One more white dot for a minute. Stacks up to 5 white dots.", price: 200 },
+    { id: "freeze", name: "Freeze", description: "White dots stop moving. They still grow and shrink.", price: 250 },
     { id: "double", name: "2× points", description: "Every white dot is worth double.", price: 300 },
+    { id: "triple", name: "3× points", description: "Every white dot is worth triple. Doesn't stack with 2×.", price: 700 },
 ];
 
 function msLeft(user: UserDoc | null, key: string, now: number): number {

@@ -2479,3 +2479,561 @@ input[type="range"], input[type="checkbox"], input[type="radio"], input[type="co
     .play-btn-label { display: none; }
     .play-btn { width: 40px; padding: 0; justify-content: center; }
 }
+
+/* ================= New shop items ================= */
+/* Borders */
+.border-mint { background: linear-gradient(135deg, #c3fae8, #63e6be, #20c997); }
+.border-rose { background: linear-gradient(135deg, #f7d1c4, #e8a598, #b76e79, #f7d1c4); box-shadow: 0 0 10px rgba(232, 165, 152, 0.45); }
+.border-carbon {
+    background: repeating-linear-gradient(45deg, #2b2b2b 0 3px, #161616 3px 6px), #1d1d1d;
+    box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.25);
+}
+.border-frost {
+    background: linear-gradient(120deg, #e7f5ff, #a5d8ff, #ffffff, #74c0fc, #e7f5ff);
+    background-size: 300% 300%;
+    animation: shift 4s ease-in-out infinite;
+    box-shadow: 0 0 14px rgba(165, 216, 255, 0.7);
+}
+.border-aurora {
+    background: conic-gradient(from var(--angle, 0deg), #3cffaa, #7864ff, #ff50c8, #3cffaa);
+    animation: spin-angle 5s linear infinite;
+    box-shadow: 0 0 16px rgba(120, 100, 255, 0.55);
+}
+.border-eclipse {
+    background: conic-gradient(from var(--angle, 0deg), #000 0 70%, #fff6d5 80%, #ffd700 85%, #000 95%);
+    animation: spin-angle 2.4s linear infinite, celestial-glow 2.4s ease-in-out infinite;
+}
+
+/* White dots */
+.skin-dot-marble {
+    background:
+        radial-gradient(ellipse at 70% 30%, rgba(160, 160, 170, 0.55), transparent 40%),
+        radial-gradient(ellipse at 25% 75%, rgba(120, 120, 130, 0.45), transparent 35%),
+        radial-gradient(circle at 35% 30%, #ffffff, #e6e6ea 60%, #b9b9c0);
+}
+.skin-dot-glass {
+    background: radial-gradient(circle at 30% 25%, rgba(255, 255, 255, 0.95) 0 10%, rgba(200, 230, 255, 0.35) 30%, rgba(255, 255, 255, 0.15) 70%);
+    border: 2px solid rgba(220, 240, 255, 0.9);
+    box-shadow: inset 0 0 10px rgba(255, 255, 255, 0.6), 0 0 10px rgba(180, 220, 255, 0.4);
+}
+.skin-dot-candy { background: repeating-conic-gradient(#ffffff 0 30deg, #ff8fab 30deg 60deg); border: 2px solid #fff; }
+.skin-dot-bullseye { background: repeating-radial-gradient(circle, #ffffff 0 14%, #2b2b2b 14% 28%); border: 2px solid #fff; }
+.skin-dot-prism {
+    background: conic-gradient(from var(--angle, 0deg), #ffffff, #ffd6ff, #c8f7ff, #fff3bf, #ffffff);
+    animation: spin-angle 2s linear infinite;
+    box-shadow: 0 0 14px rgba(255, 255, 255, 0.7);
+}
+.skin-dot-nova {
+    background: radial-gradient(circle, #ffffff 0 30%, #e0f0ff 50%, #8fbcff 100%);
+    animation: nova 1.4s ease-in-out infinite;
+}
+@keyframes nova {
+    0%, 100% { box-shadow: 0 0 8px 2px rgba(170, 210, 255, 0.6), 0 0 0 0 rgba(255, 255, 255, 0.5); }
+    50% { box-shadow: 0 0 24px 8px rgba(190, 220, 255, 0.95), 0 0 0 6px rgba(255, 255, 255, 0); }
+}
+
+/* Red dots (the red glow comes from .red-skin) */
+.skin-red-ruby {
+    background:
+        conic-gradient(from 20deg, #ff6b81, #b3001b, #ff3355, #7a0012, #ff6b81);
+    border: 2px solid #ffb3c0;
+}
+.skin-red-target { background: repeating-radial-gradient(circle, #ff2b2b 0 14%, #ffffff 14% 28%); }
+.skin-red-warning { background: #ff2b2b; border: 3px dashed #ffe066; }
+.skin-red-ghost { background: radial-gradient(circle, rgba(255, 80, 80, 0.35), rgba(255, 30, 30, 0.75)); border: 2px solid rgba(255, 120, 120, 0.9); }
+.skin-red-pulse { background: radial-gradient(circle, #ff8080, #d00000); animation: red-pulse 1s ease-in-out infinite; }
+@keyframes red-pulse { 50% { background: radial-gradient(circle, #ffd0d0, #ff2020); } }
+.skin-red-inferno {
+    background: conic-gradient(from var(--angle, 0deg), #ffdd00, #ff4500, #8b0000, #ff4500, #ffdd00);
+    animation: spin-angle 1.2s linear infinite;
+}
+
+/* Arena backgrounds */
+.bg-crosshatch {
+    background-image:
+        repeating-linear-gradient(45deg, rgba(255, 255, 255, 0.04) 0 1px, transparent 1px 14px),
+        repeating-linear-gradient(-45deg, rgba(255, 255, 255, 0.04) 0 1px, transparent 1px 14px);
+}
+.bg-carbon {
+    background:
+        linear-gradient(27deg, #151515 5px, transparent 5px) 0 5px,
+        linear-gradient(207deg, #151515 5px, transparent 5px) 10px 0,
+        linear-gradient(27deg, #222 5px, transparent 5px) 0 10px,
+        linear-gradient(207deg, #222 5px, transparent 5px) 10px 5px,
+        linear-gradient(90deg, #1b1b1b 10px, transparent 10px),
+        linear-gradient(#1d1d1d 25%, #1a1a1a 25%, #1a1a1a 50%, transparent 50%, transparent 75%, #242424 75%, #242424);
+    background-color: #131313;
+    background-size: 20px 20px;
+}
+.bg-dusk { background: linear-gradient(180deg, rgba(45, 27, 78, 0.55), rgba(179, 63, 98, 0.25) 60%, rgba(249, 160, 63, 0.18)); }
+.bg-nebula {
+    background:
+        radial-gradient(40% 35% at 30% 40%, rgba(255, 90, 200, 0.18), transparent 70%),
+        radial-gradient(45% 40% at 70% 60%, rgba(90, 120, 255, 0.2), transparent 70%),
+        radial-gradient(1px 1px at 20px 30px, rgba(255, 255, 255, 0.7), transparent) 0 0 / 120px 120px;
+    background-size: 200% 200%, 200% 200%, 120px 120px;
+    animation: nebula 18s ease-in-out infinite alternate;
+}
+@keyframes nebula { to { background-position: 100% 50%, 0% 30%, 120px 60px; } }
+.bg-rain {
+    background-image: repeating-linear-gradient(100deg, transparent 0 18px, rgba(160, 200, 255, 0.12) 18px 19px, transparent 19px 46px);
+    background-size: 46px 140px;
+    animation: bg-rain 0.6s linear infinite;
+}
+@keyframes bg-rain { to { background-position: -24px 140px; } }
+@property --ripple { syntax: "<length>"; initial-value: 0px; inherits: false; }
+.bg-ripple {
+    background: repeating-radial-gradient(circle at var(--mx) var(--my),
+        transparent 0 var(--ripple),
+        rgba(255, 255, 255, 0.08) var(--ripple) calc(var(--ripple) + 2px),
+        transparent calc(var(--ripple) + 2px) 34px);
+    animation: ripple-bg 1.2s linear infinite;
+}
+@keyframes ripple-bg { from { --ripple: 0px; } to { --ripple: 32px; } }
+
+/* Banners */
+.banner-forest { background: linear-gradient(180deg, #a8e6cf 0%, #3d8361 45%, #1c4b35 70%, #0f2a1e 100%); }
+.banner-candy { background: repeating-linear-gradient(-45deg, #ffafcc 0 16px, #ffffff 16px 32px, #bde0fe 32px 48px, #ffffff 48px 64px); }
+.banner-lava {
+    background:
+        radial-gradient(30% 60% at 20% 70%, #ff9f1c, transparent 70%),
+        radial-gradient(25% 50% at 70% 30%, #ff4d6d, transparent 70%),
+        radial-gradient(20% 45% at 50% 90%, #ffd166, transparent 70%),
+        #5a0f2e;
+    background-size: 200% 200%, 200% 200%, 200% 200%, auto;
+    animation: banner-lava 9s ease-in-out infinite alternate;
+}
+@keyframes banner-lava { to { background-position: 100% 0, 0 100%, 60% 0, 0 0; } }
+.banner-circuit {
+    background:
+        linear-gradient(90deg, transparent 0 46%, rgba(80, 250, 160, 0.4) 46% 48%, transparent 48%) 0 0 / 60px 40px,
+        linear-gradient(0deg, transparent 0 46%, rgba(80, 250, 160, 0.3) 46% 49%, transparent 49%) 0 0 / 90px 30px,
+        radial-gradient(circle, rgba(120, 255, 190, 0.9) 0 2px, transparent 3px) 0 0 / 60px 30px,
+        #0b2418;
+}
+.banner-rainbow {
+    background: linear-gradient(90deg, #ff4d6d, #ffb703, #ffe066, #06d6a0, #4cc9f0, #a78bfa, #ff4d6d);
+    background-size: 200% 100%;
+    animation: banner-rainbow 6s linear infinite;
+}
+@keyframes banner-rainbow { to { background-position: 200% 0; } }
+.banner-cosmic {
+    background:
+        conic-gradient(from var(--angle, 0deg) at 50% 120%, rgba(255, 0, 200, 0.4), rgba(0, 200, 255, 0.4), rgba(255, 220, 0, 0.3), rgba(255, 0, 200, 0.4)),
+        radial-gradient(1px 1px at 25px 15px, #fff, transparent) 0 0 / 70px 45px,
+        #08051a;
+    animation: spin-angle 12s linear infinite;
+}
+
+/* ================= Full-screen game + menus =================
+   The game always fills the screen. Every other page is a panel over it, opened
+   from the menu button in the top-left. */
+.app { --hud-top: calc(var(--safe-top, 0px) + 0.6rem); }
+.main { position: absolute; inset: 0; overflow: hidden; padding: 0; display: block; }
+.game.main-game {
+    position: absolute; inset: 0;
+    height: auto;
+    padding: 0;
+    gap: 0;
+    display: block;
+}
+.main-game .arena-frame { position: absolute; inset: 0; }
+.main-game .arena { border-radius: 0; border: none; }
+/* a smaller play area (Settings) keeps its frame */
+.main-game .arena[style*="width"] { border-radius: var(--radius); border: 1px solid var(--line); }
+
+/* duels, followed players, missions and rivals float under the top bar */
+.game-overlays {
+    position: absolute;
+    top: calc(var(--hud-top) + 3rem);
+    left: max(0.6rem, env(safe-area-inset-left));
+    right: max(6.5rem, env(safe-area-inset-right));
+    max-width: 560px;
+    z-index: 4;
+    display: flex; flex-direction: column; align-items: stretch; gap: 0.4rem;
+    pointer-events: none;
+}
+.game-overlays > * { pointer-events: auto; }
+.game-overlays:empty { display: none; }
+
+.main-game .arena-stats { top: calc(var(--hud-top) + 3rem); right: max(0.9rem, env(safe-area-inset-right)); font-size: 0.8rem; }
+.main-game .powerup-bar { top: auto; bottom: max(0.6rem, env(safe-area-inset-bottom)); left: max(0.6rem, env(safe-area-inset-left)); max-width: calc(100% - 4.5rem); }
+.main-game .mute-btn { bottom: max(0.6rem, env(safe-area-inset-bottom)); right: max(0.6rem, env(safe-area-inset-right)); }
+.main-game .arena-hint { bottom: 3.5rem; padding: 0 1rem; }
+.main-game .streak-counter { top: var(--hud-top); }
+.main-game .streak-next { top: calc(var(--hud-top) + 3.2rem); }
+
+/* top-left menu button */
+.menu-btn {
+    position: fixed;
+    top: var(--hud-top);
+    left: max(0.6rem, env(safe-area-inset-left));
+    z-index: 20;
+    width: 44px; height: 44px;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 12px;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    background: rgba(24, 24, 24, 0.72);
+    backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    color: var(--text);
+    cursor: pointer;
+    transition: background 0.15s, transform 0.1s;
+}
+.menu-btn:hover { background: rgba(46, 46, 46, 0.9); }
+.menu-btn:active { transform: scale(0.94); }
+.menu-btn-badge { position: absolute; top: -5px; right: -6px; }
+
+/* top-right points + bell */
+.top-hud {
+    position: fixed;
+    top: var(--hud-top);
+    right: max(0.6rem, env(safe-area-inset-right));
+    z-index: 20;
+    display: flex; align-items: center; gap: 0.5rem;
+    max-width: calc(100% - 4.5rem - env(safe-area-inset-left));
+    min-width: 0;
+}
+.top-hud .balance { background: rgba(24, 24, 24, 0.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); height: 40px; }
+.top-hud .bell-btn { width: 40px; height: 40px; background: rgba(24, 24, 24, 0.72); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px); }
+.bell-panel { top: calc(var(--hud-top) + 3rem); }
+.toast-stack { top: calc(var(--hud-top) + 3rem); }
+
+/* navigation drawer */
+.drawer-backdrop {
+    position: fixed; inset: 0;
+    z-index: 40;
+    background: rgba(0, 0, 0, 0.55);
+    opacity: 0; pointer-events: none;
+    transition: opacity 0.2s;
+}
+.drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+.drawer {
+    position: fixed; top: 0; bottom: 0; left: 0;
+    z-index: 41;
+    width: min(320px, 86vw);
+    display: flex; flex-direction: column; gap: 0.75rem;
+    padding: calc(var(--safe-top, 0px) + 0.8rem) 0.8rem calc(0.8rem + env(safe-area-inset-bottom)) max(0.8rem, env(safe-area-inset-left));
+    background: var(--surface);
+    border-right: 1px solid var(--line);
+    box-shadow: 12px 0 40px rgba(0, 0, 0, 0.5);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    transform: translateX(-105%);
+    transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1);
+    user-select: none; -webkit-user-select: none;
+}
+.drawer.open { transform: none; }
+.drawer-head { display: flex; align-items: center; justify-content: space-between; }
+.drawer-brand { display: flex; align-items: center; gap: 0.5rem; font-weight: 700; font-size: 1.2rem; }
+.drawer-hero {
+    display: flex; align-items: center; gap: 0.75rem;
+    padding: 0.7rem;
+    border-radius: 12px;
+    background: var(--surface-2);
+    border: 1px solid var(--line);
+}
+.drawer-hero-text { min-width: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.drawer-hero-text b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drawer-hero-text .small { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.drawer-hero-stat { display: inline-flex; align-items: center; gap: 0.2rem; }
+.drawer-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.15rem; }
+.drawer-link {
+    display: flex; align-items: center; gap: 0.75rem;
+    padding: 0.55rem 0.6rem;
+    border-radius: 10px;
+    color: var(--text);
+    transition: background 0.15s;
+}
+.drawer-link:hover { background: var(--surface-2); }
+.drawer-link.active { background: var(--surface-2); box-shadow: inset 3px 0 0 var(--accent); }
+.drawer-icon {
+    flex-shrink: 0;
+    width: 36px; height: 36px;
+    display: flex; align-items: center; justify-content: center;
+    border-radius: 10px;
+    background: var(--bg);
+    color: var(--text);
+}
+.drawer-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.2; }
+.drawer-label { font-weight: 500; }
+.drawer-hint { font-size: 0.78rem; color: var(--muted); }
+@media (hover: none) { .drawer-link:hover { background: transparent; } .drawer-link.active:hover { background: var(--surface-2); } }
+
+/* menu panels over the game */
+.menu-layer {
+    position: fixed; inset: 0;
+    z-index: 30;
+    display: flex; align-items: center; justify-content: center;
+    padding: calc(var(--safe-top, 0px) + 1rem) 1rem calc(1rem + env(safe-area-inset-bottom));
+}
+.menu-backdrop {
+    position: absolute; inset: 0;
+    background: rgba(0, 0, 0, 0.6);
+    animation: fade-in 0.2s ease-out;
+}
+.menu-panel {
+    position: relative;
+    width: min(800px, 100%);
+    height: 100%;
+    max-height: 920px;
+    display: flex; flex-direction: column;
+    background: var(--bg);
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6);
+    overflow: hidden;
+}
+.menu-panel-body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: hidden;
+    overscroll-behavior: contain;
+    display: block;
+}
+.menu-panel-close {
+    position: absolute;
+    top: 0.75rem; right: 0.75rem;
+    z-index: 5;
+    background: var(--surface);
+}
+/* keep page titles clear of the close button */
+.menu-panel .page { padding-top: 1.25rem; }
+.menu-panel .page > :first-child { padding-right: 2.75rem; }
+.menu-panel .sticky-me { bottom: 0.5rem; }
+
+/* arcade game: its own full screen */
+.menu-layer.full { padding: 0; background: var(--bg); }
+.menu-layer.full .menu-panel { width: 100%; max-height: none; border: none; border-radius: 0; box-shadow: none; }
+.menu-layer.full .menu-panel-body { display: flex; flex-direction: column; overflow: hidden; }
+.menu-layer.full .game { height: 100%; padding-top: calc(var(--safe-top, 0px) + 0.75rem); }
+
+@media (max-width: 760px) {
+    .menu-layer { padding: var(--safe-top, 0px) 0 0; align-items: stretch; }
+    .menu-panel { width: 100%; max-height: none; border-radius: 0; border: none; }
+    .menu-panel .page { padding-bottom: calc(1.5rem + env(safe-area-inset-bottom)); }
+}
+@media (max-width: 420px) {
+    .top-hud .balance { font-size: 0.8rem; padding: 0.3rem 0.55rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+    .drawer, .drawer-backdrop { transition: none; }
+}
+
+/* ================= Inventory ================= */
+.inventory-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 0.5rem; }
+.inventory-stat { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.7rem 0.8rem; }
+.inventory-stat b { font-size: 1.3rem; font-weight: 700; }
+.inventory-section { display: flex; flex-direction: column; gap: 0.6rem; }
+.inventory-section-head { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.inventory-section-head h2 { font-size: 1.1rem; display: flex; align-items: center; gap: 0.4rem; }
+.inventory-empty { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+.inventory-active { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.inventory-active .chip { font-size: 0.85rem; padding: 0.35rem 0.7rem; }
+
+/* ================= Custom scrollbars =================
+   Chrome, Edge and Safari use the ::-webkit-scrollbar styles: they let the track
+   stop short of the ends, so the thumb never runs into a menu's rounded corners.
+   (Chrome ignores them on any element given scrollbar-width / scrollbar-color, so
+   those are set for Firefox only.) */
+:root {
+    --scroll-thumb: rgba(255, 255, 255, 0.2);
+    --scroll-thumb-hover: rgba(255, 255, 255, 0.36);
+}
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; margin: 14px 0; }
+::-webkit-scrollbar-track:horizontal { margin: 0 14px; }
+::-webkit-scrollbar-thumb {
+    background: var(--scroll-thumb);
+    border-radius: 999px;
+    /* transparent border = space between the thumb and the menu's edge */
+    border: 4px solid transparent;
+    background-clip: padding-box;
+    min-height: 32px;
+}
+::-webkit-scrollbar-thumb:hover { background-color: var(--scroll-thumb-hover); }
+::-webkit-scrollbar-corner, ::-webkit-scrollbar-button { display: none; background: transparent; }
+@supports not selector(::-webkit-scrollbar) {
+    * { scrollbar-width: thin; scrollbar-color: var(--scroll-thumb) transparent; }
+}
+
+/* Menus scroll inside an inner area that stays clear of the rounded frame,
+   so the scrollbar is never cut off by the corners or drawn over the border. */
+.menu-panel-body { margin: 6px 4px 6px 0; scrollbar-gutter: stable; }
+.menu-layer.full .menu-panel-body { margin: 0; scrollbar-gutter: auto; }
+.modal { scrollbar-gutter: stable; }
+.drawer { overflow: hidden; }
+.drawer-scroll {
+    flex: 1; min-height: 0;
+    overflow-y: auto; overflow-x: hidden;
+    overscroll-behavior: contain;
+    margin-right: -0.4rem; padding-right: 0.4rem;
+    display: flex; flex-direction: column; gap: 0.75rem;
+}
+/* the icon bar is too narrow for a scrollbar: it still scrolls (wheel / touch) on short screens */
+.drawer.collapsed .drawer-scroll { margin-right: 0; padding-right: 0; align-items: center; width: 100%; scrollbar-width: none; }
+.drawer.collapsed .drawer-scroll::-webkit-scrollbar { display: none; }
+
+/* ================= Custom tooltips ================= */
+.tooltip {
+    position: fixed; top: 0; left: 0;
+    z-index: 200;
+    max-width: min(280px, calc(100vw - 12px));
+    padding: 0.38rem 0.65rem;
+    border-radius: 8px;
+    background: #2b2b2b;
+    border: 1px solid var(--menu-border);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
+    color: var(--text);
+    font-size: 0.8rem;
+    font-weight: 500;
+    line-height: 1.35;
+    pointer-events: none;
+    white-space: pre-line;
+    animation: tooltip-in 0.12s ease-out;
+}
+.tooltip[data-side="right"] { animation-name: tooltip-in-right; }
+@keyframes tooltip-in { from { opacity: 0; margin-top: 3px; } }
+@keyframes tooltip-in-right { from { opacity: 0; margin-left: -3px; } }
+@media (prefers-reduced-motion: reduce) { .tooltip { animation: none; } }
+
+/* ================= Menu borders ================= */
+:root { --menu-border: rgba(255, 255, 255, 0.16); }
+.menu-panel, .bell-panel, .modal, .drawer {
+    border: 1px solid var(--menu-border);
+    box-shadow: 0 24px 60px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+/* the drawer floats a little off the screen edges so its border shows all round */
+.drawer {
+    top: calc(var(--safe-top, 0px) + 0.6rem);
+    bottom: calc(0.6rem + env(safe-area-inset-bottom));
+    left: max(0.6rem, env(safe-area-inset-left));
+    border-radius: 16px;
+    padding: 0.8rem;
+    transform: translateX(calc(-100% - 1.5rem));
+    transition: transform 0.25s cubic-bezier(0.2, 0.8, 0.2, 1), width 0.2s ease;
+}
+.drawer.open { transform: none; }
+.drawer-head-actions { display: flex; gap: 0.35rem; }
+/* phones: the full-screen menu panel has no room for a frame */
+@media (max-width: 760px) {
+    .menu-layer:not(.full) .menu-panel { border: none; border-top: 1px solid var(--menu-border); }
+}
+.menu-layer.full .menu-panel { border: none; box-shadow: none; }
+
+/* ================= Collapsed menu: icon bar ================= */
+:root { --rail-w: 64px; }
+.drawer.collapsed {
+    width: var(--rail-w);
+    padding: 0.6rem 0.45rem;
+    align-items: center;
+    gap: 0.5rem;
+    box-shadow: 8px 0 30px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+}
+.drawer.collapsed .drawer-head { flex-direction: column; gap: 0.5rem; }
+.drawer.collapsed .drawer-brand-name,
+.drawer.collapsed .drawer-hero-text,
+.drawer.collapsed .drawer-text { display: none; }
+.drawer.collapsed .drawer-head-actions { flex-direction: column; }
+.drawer.collapsed .drawer-hero { padding: 0.3rem; justify-content: center; background: transparent; border-color: transparent; }
+.drawer.collapsed .drawer-hero:hover { background: var(--surface-2); }
+.drawer.collapsed .drawer-list { width: 100%; align-items: center; }
+.drawer.collapsed .drawer-link { padding: 0.3rem; justify-content: center; }
+.drawer.collapsed .drawer-link.active { box-shadow: inset 0 0 0 1px var(--menu-border); }
+.drawer.collapsed .drawer-icon { position: relative; }
+.drawer-icon-badge { position: absolute; top: -5px; right: -7px; min-width: 16px; height: 16px; font-size: 0.62rem; padding: 0 4px; }
+/* the open icon bar sits beside the game and menus rather than over them */
+:root.rail-open .main,
+:root.rail-open .menu-layer { left: calc(var(--rail-w) + 0.6rem + max(0.6rem, env(safe-area-inset-left))); }
+:root.rail-open .menu-btn { opacity: 0; pointer-events: none; }
+.main, .menu-layer { transition: left 0.2s ease; }
+@media (prefers-reduced-motion: reduce) { .main, .menu-layer { transition: none; } }
+
+/* ================= Dropdowns =================
+   Shared look for every dropdown: the notification list, and any <select>. */
+.dropdown {
+    background: var(--surface);
+    border: 1px solid var(--menu-border);
+    border-radius: 14px;
+    box-shadow: 0 18px 44px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.05);
+    transform-origin: top right;
+    animation: dropdown-in 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+/* small arrow pointing at the button that opened it */
+.dropdown::before {
+    content: "";
+    position: absolute;
+    top: -6px; right: 14px;
+    width: 10px; height: 10px;
+    background: var(--surface);
+    border-left: 1px solid var(--menu-border);
+    border-top: 1px solid var(--menu-border);
+    transform: rotate(45deg);
+    border-top-left-radius: 2px;
+}
+@keyframes dropdown-in { from { opacity: 0; transform: translateY(-6px) scale(0.97); } }
+@media (prefers-reduced-motion: reduce) { .dropdown { animation: none; } }
+
+/* the panel itself doesn't scroll (that would clip its scrollbar on the corners):
+   the list inside does */
+.bell-panel.dropdown {
+    top: calc(var(--hud-top) + 2.9rem);
+    padding: 0;
+    overflow: visible;
+    max-height: none;
+    display: flex; flex-direction: column;
+}
+.bell-panel .bell-head {
+    padding: 0.7rem 0.9rem 0.6rem;
+    border-bottom: 1px solid var(--line);
+}
+.dropdown-body {
+    max-height: min(62dvh, 460px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0.35rem 0.2rem 0.35rem 0.4rem;
+    margin: 0 2px 4px 0;
+}
+.bell-panel .bell-item { border-radius: 10px; }
+.bell-panel .bell-empty { padding: 0.6rem 0.5rem; }
+
+/* <select> dropdowns: same field style, custom arrow, dark list */
+select, .field select {
+    appearance: none; -webkit-appearance: none;
+    padding: 0.6rem 2.2rem 0.6rem 0.8rem;
+    border-radius: 10px;
+    border: 1px solid var(--menu-border);
+    background:
+        url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%23bdbdbd' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E") no-repeat right 0.8rem center,
+        var(--surface-2);
+    color: var(--text);
+    cursor: pointer;
+    transition: border-color 0.15s, background-color 0.15s;
+}
+select:hover { border-color: rgba(255, 255, 255, 0.3); }
+select:focus-visible { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.1); }
+select:disabled { opacity: 0.5; cursor: not-allowed; }
+select option, select optgroup { background: var(--surface); color: var(--text); }
+
+/* ---------- Close button vs. scrollbar ----------
+   The panel's scroll area keeps a fixed gutter on the right for its scrollbar
+   (scrollbar-gutter: stable, 4px from the frame). Put the close button left of
+   that gutter, and start the scrollbar track below the button, so the two never meet. */
+.menu-panel { --scrollbar-w: 12px; }
+@supports not selector(::-webkit-scrollbar) {
+    .menu-panel { --scrollbar-w: 8px; } /* Firefox thin scrollbar */
+}
+.menu-panel-close {
+    top: 0.75rem;
+    right: calc(4px + var(--scrollbar-w) + 0.5rem);
+}
+.menu-panel-body::-webkit-scrollbar-track { margin-top: 3.4rem; margin-bottom: 12px; }
+.menu-panel .page > :first-child { padding-right: 3rem; }
+.menu-layer.full .menu-panel-close { right: 0.75rem; }
+/* same for popups: they scroll themselves and have a close button in the corner */
+.modal { --scrollbar-w: 12px; }
+@supports not selector(::-webkit-scrollbar) {
+    .modal { --scrollbar-w: 8px; }
+}
+.modal-close { right: calc(var(--scrollbar-w) + 0.5rem); z-index: 3; }
+.modal::-webkit-scrollbar-track { margin-top: 3.2rem; margin-bottom: 14px; }

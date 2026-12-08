@@ -148,7 +148,7 @@ function ChallengeCard({ c, me }: { c: Challenge; me: string }) {
                 {result}
             </div>
 
-            {c.status === "active" && <Link to="/play" className="btn primary small">Play now</Link>}
+            {c.status === "active" && <Link to="/" className="btn primary small">Play now</Link>}
 
             {c.status === "ready" && (
                 <div className="challenge-actions">

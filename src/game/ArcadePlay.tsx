@@ -284,7 +284,7 @@ export default function ArcadePlay() {
                             {error && <p className="error small">{error}</p>}
                             <div className="arcade-result-actions">
                                 <Link to="/arcade" className="btn primary"><RotateCcw size={16} /> Play again</Link>
-                                <Link to="/" className="btn">Home</Link>
+                                <Link to="/" className="btn">Back to the game</Link>
                             </div>
                         </div>
                     </div>

@@ -320,6 +320,13 @@ await t("no 2x: 10 per hit rejected", async () => {
 });
 await env.withSecurityRulesDisabled(c => updateDoc(doc(c.firestore(), "users", "shopper"), { "powerups.double": { start: Timestamp.fromMillis(Date.now() - 600_000), seconds: 60 } }));
 await t("expired 2x: 10 per hit rejected", () => assertFails(playBatch(S, "shopper", 2, 20)));
+// 780 left
+await t("can't buy freeze cheaper", () => assertFails(buyP("freeze", 1, { start: serverTimestamp(), seconds: 60 })));
+await t("buy 3x for 700", () => assertSucceeds(buyP("triple", 700, { start: serverTimestamp(), seconds: 60 })));
+await sleep(2200);
+await t("3x lets 15 pts per hit", () => assertSucceeds(playBatch(S, "shopper", 2, 30)));
+await sleep(2200);
+await t("3x still caps at 15 per hit", () => assertFails(playBatch(S, "shopper", 2, 31)));
 
 console.log("cosmetics");
 const K = env.authenticatedContext("kit").firestore();

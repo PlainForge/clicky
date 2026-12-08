@@ -93,7 +93,8 @@ service cloud.firestore {
       return {
         'mono': 500, 'smoke': 1000, 'sunset': 2500, 'ocean': 5000, 'toxic': 7500,
         'stripes': 10000, 'pulse': 15000, 'glitch': 25000, 'plasma': 40000, 'lava': 60000,
-        'prism': 100000, 'void': 150000, 'diamond': 250000, 'celestial': 500000
+        'prism': 100000, 'void': 150000, 'diamond': 250000, 'celestial': 500000,
+        'mint': 1500, 'rose': 3500, 'carbon': 6000, 'frost': 20000, 'aurora': 75000, 'eclipse': 350000
       };
     }
     // Cursors, dots, red dots, backgrounds — keep in sync with src/lib/cosmetics.ts
@@ -112,12 +113,22 @@ service cloud.firestore {
         'banner:midnight': 300, 'banner:dunes': 500, 'banner:grid': 800, 'banner:topo': 1500,
         'banner:sunset': 2500, 'banner:checker': 4000, 'banner:waves': 6000, 'banner:aurora': 10000,
         'banner:stars': 15000, 'banner:neon': 25000, 'banner:matrix': 40000, 'banner:galaxy': 75000,
-        'banner:upload': 200000
+        'banner:upload': 200000,
+        'cursor:heart': 3000, 'cursor:bolt': 6000, 'cursor:brackets': 12000, 'cursor:radar': 20000,
+        'cursor:gold': 100000,
+        'dot:marble': 1500, 'dot:glass': 3500, 'dot:candy': 7500, 'dot:bullseye': 15000,
+        'dot:prism': 35000, 'dot:nova': 75000,
+        'red:ruby': 600, 'red:target': 1500, 'red:warning': 4000, 'red:ghost': 7500,
+        'red:pulse': 15000, 'red:inferno': 30000,
+        'bg:crosshatch': 1500, 'bg:carbon': 2000, 'bg:dusk': 3500, 'bg:nebula': 8000,
+        'bg:rain': 20000, 'bg:ripple': 45000,
+        'banner:forest': 1000, 'banner:candy': 2000, 'banner:lava': 8000, 'banner:circuit': 12000,
+        'banner:rainbow': 20000, 'banner:cosmic': 50000
       };
     }
     function powerupPrices() {
       // multi1..multi4: each "Extra dot" purchase uses its own slot (max 5 white dots)
-      return { 'shield': 80, 'slow': 120, 'big': 120, 'double': 300,
+      return { 'shield': 80, 'slow': 120, 'big': 120, 'freeze': 250, 'double': 300, 'triple': 700,
                'multi1': 200, 'multi2': 200, 'multi3': 200, 'multi4': 200 };
     }
 
@@ -201,9 +212,11 @@ service cloud.firestore {
         let clicks = num(n, 'totalClicks') - num(o, 'totalClicks');
         let reds = num(n, 'redHits') - num(o, 'redHits');
         let golds = num(n, 'goldHits') - num(o, 'goldHits');
-        // 2x power-up (15s grace because clicks are saved in batches)
+        // 2x / 3x power-ups (15s grace because clicks are saved in batches); they don't stack
         let dbl = o.get('powerups', {}).get('double', null);
-        let mult = (dbl != null && dbl.start + duration.value(dbl.seconds + 15, 's') > request.time) ? 2 : 1;
+        let tpl = o.get('powerups', {}).get('triple', null);
+        let mult = (tpl != null && tpl.start + duration.value(tpl.seconds + 15, 's') > request.time) ? 3
+          : ((dbl != null && dbl.start + duration.value(dbl.seconds + 15, 's') > request.time) ? 2 : 1);
         // Streaks: a run can only grow by the hits in this write, and resets on a miss/red dot
         let misses = clicks - hits - reds;
         let maxRun = num(o, 'curStreak') + hits;

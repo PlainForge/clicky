@@ -30,7 +30,7 @@ export default function PowerupBar({ user }: { user: UserDoc | null }) {
                     onPointerDown={e => e.stopPropagation()}
                 >
                     <PowerupIcon id={p.id} size={14} />
-                    <span>{p.id === "double" ? "2×" : p.id === "multi" ? `+${multiLeft(user, now).length} dot${multiLeft(user, now).length > 1 ? "s" : ""}` : p.name}</span>
+                    <span>{p.id === "double" ? "2×" : p.id === "triple" ? "3×" : p.id === "multi" ? `+${multiLeft(user, now).length} dot${multiLeft(user, now).length > 1 ? "s" : ""}` : p.name}</span>
                     <b>{formatDuration(left)}</b>
                 </Link>
             ))}
