@@ -203,6 +203,16 @@ service cloud.firestore {
           && num(n, 'points') >= 0;
       }
 
+      // Running in the last 15s (grace: clicks are saved in batches)
+      function powerupOn(p) {
+        return p != null && p.start + duration.value(p.seconds + 15, 's') > request.time;
+      }
+      // Point multiplier from power-ups: 3x and 2x don't stack, the best one counts.
+      // Its own function because rules allow at most 10 variables per function.
+      function powerupMult(ps) {
+        return powerupOn(ps.get('triple', null)) ? 3 : (powerupOn(ps.get('double', null)) ? 2 : 1);
+      }
+
       // Clicking the dot
       function playUpdate() {
         let n = request.resource.data;
@@ -212,14 +222,10 @@ service cloud.firestore {
         let clicks = num(n, 'totalClicks') - num(o, 'totalClicks');
         let reds = num(n, 'redHits') - num(o, 'redHits');
         let golds = num(n, 'goldHits') - num(o, 'goldHits');
-        // 2x / 3x power-ups (15s grace because clicks are saved in batches); they don't stack
-        let dbl = o.get('powerups', {}).get('double', null);
-        let tpl = o.get('powerups', {}).get('triple', null);
-        let mult = (tpl != null && tpl.start + duration.value(tpl.seconds + 15, 's') > request.time) ? 3
-          : ((dbl != null && dbl.start + duration.value(dbl.seconds + 15, 's') > request.time) ? 2 : 1);
-        // Streaks: a run can only grow by the hits in this write, and resets on a miss/red dot
+        // 2x / 3x power-ups (see powerupMult)
+        let mult = powerupMult(o.get('powerups', {}));
+        // Streaks: a run can only grow by the hits in this write (curStreak + hits), and resets on a miss/red dot
         let misses = clicks - hits - reds;
-        let maxRun = num(o, 'curStreak') + hits;
         return changed().hasOnly(['points', 'score', 'hitClicks', 'totalClicks', 'redHits', 'lastPlayAt', 'curStreak', 'bestStreak', 'accuracy', 'goldHits', 'lastGoldAt'])
           // golden dots (counted in hits too): one per write, a minute apart
           && golds >= 0 && golds <= 1 && golds <= hits
@@ -230,9 +236,9 @@ service cloud.firestore {
           // accuracy leaderboard value must match the new click totals
           && n.get('accuracy', 0) == accuracyOf(n)
           && (!('curStreak' in changed()) || (n.curStreak is int && n.curStreak >= 0
-                && n.curStreak <= ((misses == 0 && reds == 0) ? maxRun : hits)))
+                && n.curStreak <= ((misses == 0 && reds == 0) ? (num(o, 'curStreak') + hits) : hits)))
           && (!('bestStreak' in changed()) || (n.bestStreak is int
-                && n.bestStreak > num(o, 'bestStreak') && n.bestStreak <= maxRun))
+                && n.bestStreak > num(o, 'bestStreak') && n.bestStreak <= (num(o, 'curStreak') + hits)))
           && n.lastPlayAt == request.time
           && request.time > o.get('lastPlayAt', timestamp.value(0)) + duration.value(2, 's')
           && hits >= 0 && hits <= 60
@@ -241,7 +247,7 @@ service cloud.firestore {
           // each white dot is worth 1-5, each red dot costs up to 5
           // streak bonus can't exceed what the saved streak + these hits could reach
           // a golden dot is worth up to 1,000 (no multipliers)
-          && pts <= (hits - golds) * 5 * mult * streakMult(maxRun) + golds * 1000
+          && pts <= (hits - golds) * 5 * mult * streakMult((num(o, 'curStreak') + hits)) + golds * 1000
           // red dots cost up to 64 each (doubling penalty); runs of misses cost at most 1 point per miss.
           // Points may go negative.
           && pts >= hits - reds * 64 - misses
